@@ -76,6 +76,12 @@ if 'penalty_result' not in st.session_state:
 if 'prev_pair' not in st.session_state:
     st.session_state.prev_pair = None
 
+if 'series_result' not in st.session_state:
+    st.session_state.series_result = None
+
+if 'league_table' not in st.session_state:
+    st.session_state.league_table = None
+
 schemas = get_schemas()
 df = st.session_state.df
 
@@ -317,6 +323,8 @@ if st.session_state.prev_pair != current_pair:
     st.session_state.prev_pair = current_pair
     st.session_state.match_result = None
     st.session_state.penalty_result = None
+    st.session_state.series_result = None
+
 
 def team_readiness_hash(kind, name):
     t = M.get_team(st.session_state.df, kind, name)
@@ -345,7 +353,7 @@ if res_home and res_away:
             disabled=not home_adv_on,
         )
 
-    colM1, colM2, colM3 = st.columns([1, 1, 2])
+    colM1, colM2, colM3, _ = st.columns([1.2, 1.2, 1.4, 2])
     with colM1:
         if st.button('⚔️ Симулировать матч'):
             st.session_state.match_result = match_sim.simulate_match(
@@ -357,6 +365,7 @@ if res_home and res_away:
                 home_adv_strength=home_adv_strength,
             )
             st.session_state.penalty_result = None
+            st.session_state.series_result = None
     with colM2:
         if st.button('🎯 Серия пенальти'):
             st.session_state.penalty_result = match_sim.simulate_penalty_shootout(
@@ -364,6 +373,54 @@ if res_home and res_away:
                 res_away['lineup'], res_away['coach'],
             )
             st.session_state.match_result = None
+            st.session_state.series_result = None
+    with colM3:
+        if st.button('📊 Серия из 100 матчей'):
+            N_SIMS = 100
+            wins_h = wins_a = draws = 0
+            goals_h = goals_a = 0
+            xg_h = xg_a = 0.0
+            scores_count = {}
+
+            for _ in range(N_SIMS):
+                r = match_sim.simulate_match(
+                    res_home['lineup'], res_home['coach'],
+                    res_away['lineup'], res_away['coach'],
+                    bench_home=res_home['bench'],
+                    bench_away=res_away['bench'],
+                    home_adv_on=home_adv_on,
+                    home_adv_strength=home_adv_strength,
+                )
+                sh, sa = r['score']['home'], r['score']['away']
+                goals_h += sh
+                goals_a += sa
+                xg_h += r['expected']['xg_home']
+                xg_a += r['expected']['xg_away']
+
+                if sh > sa:
+                    wins_h += 1
+                elif sa > sh:
+                    wins_a += 1
+                else:
+                    draws += 1
+
+                sc_str = f"{sh}:{sa}"
+                scores_count[sc_str] = scores_count.get(sc_str, 0) + 1
+
+            st.session_state.series_result = {
+                'n': N_SIMS,
+                'wins_h': wins_h,
+                'draws': draws,
+                'wins_a': wins_a,
+                'avg_gh': goals_h / N_SIMS,
+                'avg_ga': goals_a / N_SIMS,
+                'avg_xgh': xg_h / N_SIMS,
+                'avg_xga': xg_a / N_SIMS,
+                'scores': sorted(scores_count.items(), key=lambda x: -x[1]),
+            }
+            st.session_state.match_result = None
+            st.session_state.penalty_result = None
+
 
     # =========================================================
     # РЕЗУЛЬТАТ МАТЧА
@@ -375,26 +432,42 @@ if res_home and res_away:
 
         exp = result.get('expected', {})
         if exp:
+            eff_home = exp.get('eff_or_home', exp['or_home'] * exp['home_strength_mult'] * exp['motivation_home'])
+            eff_away = exp.get('eff_or_away', exp['or_away'] * exp['away_strength_mult'])
             st.caption(
-                f"ОР: {exp['or_home']:.1f} vs {exp['or_away']:.1f}  "
-                f"(Δ = {exp['or_diff']:+.1f}, с домом {exp['or_diff_eff']:+.1f})  |  "
-                f"xG: {exp['xg_home']:.2f} vs {exp['xg_away']:.2f}  |  "
-                f"ожидаемый счёт (Пуассон): {exp['target_home_goals']}:{exp['target_away_goals']}  |  "
-                f"xG: {exp['xg_home']:.2f} vs {exp['xg_away']:.2f}  "
-f"(реальный {exp.get('xg_home_real', 0):.2f} vs {exp.get('xg_away_real', 0):.2f})  |  "
-                f"P(победа хозяев) ≈ {exp['p_home_win_logit']:.2f}  |  "
-                f"дом: {'вкл' if exp['home_adv_on'] else 'выкл'} "
-                f"(×{exp['home_strength_mult']:.2f}, Δ+{exp['home_or_bonus']:+.1f})"
+                f"Базовый ОР: {exp['or_home']:.1f} vs {exp['or_away']:.1f}  |  "
+                f"Итоговый ОР в матче: {eff_home:.1f} vs {eff_away:.1f} (Δ = {eff_home - eff_away:+.1f})  |  "
+                f"Накопленный xG: {exp['xg_home']:.2f} vs {exp['xg_away']:.2f}"
             )
-        if exp.get('legendary_match'):
-            lt = exp.get('legendary_team')
-            team_name = team_home if lt == 'home' else team_away
-            st.markdown('# 🌟 ЛЕГЕНДАРНЫЙ МАТЧ')
-            st.markdown(f'**{team_name} сегодня играет на пределе возможностей (+50%).**')
-        if exp.get('super_home'):
-            st.markdown('🔥 **Супермотивация хозяев** (+25%)')
-        if exp.get('super_away'):
-            st.markdown('🔥 **Супермотивация гостей** (+25%)')
+
+
+        # ---- ВЫВОД МОДИФИКАТОРОВ МАТЧА ----
+        mods = result.get('modifiers', {})
+        if mods:
+            def _show_mod_box(box_type, text):
+                if box_type == 'success':
+                    st.success(text)
+                elif box_type == 'error':
+                    st.error(text)
+                elif box_type == 'warning':
+                    st.warning(text)
+                else:
+                    st.info(text)
+
+            if mods.get('env'):
+                e_mod = mods['env']
+                _show_mod_box(e_mod['type'], f"**{e_mod['title']}:** {e_mod['desc']}")
+
+            for side_key, t_name in (('home_team', team_home), ('away_team', team_away)):
+                if mods.get(side_key):
+                    t_mod = mods[side_key]
+                    _show_mod_box(t_mod['type'], f"**[{t_name}] {t_mod['title']}:** {t_mod['desc']}")
+
+            for pm in mods.get('players', []):
+                t_name = team_home if pm['team'] == 'home' else team_away
+                box_t = 'success' if pm['code'] == 'glory' else 'error'
+                _show_mod_box(box_t, f"**[{t_name}] {pm['title']}:** {pm['name']} ({pm['pos']})")
+
         stats = result['stats']
         st.markdown(
             f"**Владение:** {stats['home']['possession']}% — "
@@ -433,35 +506,35 @@ f"(реальный {exp.get('xg_home_real', 0):.2f} vs {exp.get('xg_away_real',
                 team_name = team_home if e['team'] == 'home' else team_away
                 st.markdown(f"**{e['minute']}'** — {team_name}: {e['detail']}")
 
-        # ---- ТАБЛИЦА ГОЛОВ И АССИСТОВ ----
-        st.markdown('### 📋 Голы и голевые передачи')
-        rows = []
-        for e in result['events']:
-            if e['type'] != 'goal':
-                continue
-            team_name = team_home if e['team'] == 'home' else team_away
-            rows.append({
-                'Минута': e['minute'],
-                'Команда': team_name,
-                'Игрок': e['scorer'],
-                'Тип': 'Гол',
-                'Ассистент': e.get('assister') or '—',
-                'Деталь': e.get('detail', ''),
-            })
-            if e.get('assister'):
-                rows.append({
-                    'Минута': e['minute'],
+        # ---- ТАБЛИЦА ИГРОКОВ И КПД ----
+        st.markdown('### 📊 Статистика игроков и КПД')
+        p_stats = result.get('player_stats', {})
+        if p_stats:
+            p_rows = []
+            for p_name, st_data in p_stats.items():
+                team_name = team_home if st_data['team'] == 'home' else team_away
+                total_passes = st_data['passes_ok'] + st_data['passes_fail']
+                p_rows.append({
                     'Команда': team_name,
-                    'Игрок': e['assister'],
-                    'Тип': 'Ассист',
-                    'Ассистент': e['scorer'],
-                    'Деталь': e.get('detail', ''),
+                    'Поз': st_data['pos'],
+                    'Игрок': p_name,
+                    'Мин': st_data['minutes'],
+                    'КПД': st_data['rating'],
+                    'Голы': st_data['goals'],
+                    'Ассисты': st_data['assists'],
+                    'Удары': st_data['shots'],
+                    'В створ': st_data['on_target'],
+                    'Пасы': total_passes,
+                    'Точные пасы': st_data['passes_ok'],
+                    'Отборы': st_data['tackles_ok'],
+                    'Сэйвы': st_data['saves'] if st_data['pos'] == 'В' else 0,
+                    'ЖК': st_data['yellow'],
+                    'КК': st_data['red'],
                 })
-        if rows:
-            st.dataframe(pd.DataFrame(rows),
-                         hide_index=True, use_container_width=True)
-        else:
-            st.markdown('_Нет голов и передач._')
+            df_pstats = pd.DataFrame(p_rows).sort_values(
+                by=['Команда', 'КПД'], ascending=[True, False]
+            )
+            st.dataframe(df_pstats, hide_index=True, use_container_width=True)
 
         # ---- ЗАМЕНЫ ----
         subs = [e for e in result['events']
@@ -568,6 +641,30 @@ f"(реальный {exp.get('xg_home_real', 0):.2f} vs {exp.get('xg_away_real',
                 f"{s['order']:>2}. {mark}  [{team_name}]  "
                 f"{s['scorer']}  (шанс {s['probability']:.2f})"
             )
+    # =========================================================
+    # РЕЗУЛЬТАТ СЕРИИ ИЗ 100 МАТЧЕЙ
+    # =========================================================
+    sres = st.session_state.get('series_result')
+    if sres:
+        st.markdown(f"### 📊 Итоги серии из {sres['n']} матчей: {team_home} vs {team_away}")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(f"Победы {team_home}", f"{sres['wins_h']}%")
+        m2.metric("Ничьи", f"{sres['draws']}%")
+        m3.metric(f"Победы {team_away}", f"{sres['wins_a']}%")
+        m4.metric("Средний тотал голов", f"{sres['avg_gh'] + sres['avg_ga']:.2f}")
+
+        st.markdown(
+            f"**Средний счёт:** {sres['avg_gh']:.2f} : {sres['avg_ga']:.2f}  |  "
+            f"**Средний xG:** {sres['avg_xgh']:.2f} : {sres['avg_xga']:.2f}"
+        )
+
+        st.markdown('**Распределение счетов (Топ-10):**')
+        top_scores = [
+            {'Счёт': sc, 'Количество матчей': cnt, 'Доля, %': f"{cnt}%"}
+            for sc, cnt in sres['scores'][:10]
+        ]
+        st.dataframe(pd.DataFrame(top_scores), hide_index=True, use_container_width=True)
 
 # =========================================================
 # ПОЛЕ И СОСТАВЫ
@@ -631,3 +728,183 @@ if res_home and res_away:
 
 else:
     st.warning('В одной из команд нет игроков.')
+
+@st.cache_data(show_spinner=False)
+def build_all_teams_cached(kind, readiness_seed):
+    df_local = st.session_state.df
+    if kind == 'сборная':
+        all_t = sorted(df_local['сборная'].dropna().unique())
+    else:
+        all_t = sorted(df_local['клуб_название'].dropna().unique())
+
+    built = {}
+    for t_name in all_t:
+        team_full = M.get_team(df_local, kind, t_name)
+        if len(team_full) == 0:
+            continue
+        coaches = team_full[team_full['позиция'] == 'Т']
+        coach = coaches.sort_values('ОР', ascending=False).iloc[0] if len(coaches) else None
+        field = team_full[team_full['позиция'] != 'Т'].copy()
+        if len(field) == 0:
+            continue
+        field = M.augment_with_phantoms(field, max_total=22, penalty=0.5)
+        field = M.apply_coach_to_team(field, coach)
+        schema_name, _ = M.pick_best_schema(field, schemas)
+        vec = schemas[schema_name]
+        lineup, total, used = M.pick_lineup(field, vec)
+        bench, _ = M.pick_bench(field, vec, used)
+        built[t_name] = dict(lineup=lineup, bench=bench, coach=coach)
+    return built
+
+# =========================================================
+# ТУРНИРНАЯ ТАБЛИЦА (ВЫБОР УЧАСТНИКОВ)
+# =========================================================
+st.markdown('---')
+st.markdown('## 🏆 Рейтинг и турнир команд')
+
+league_kind = st.radio('Категория турнира', ['сборная', 'клуб'], horizontal=True, key='league_kind')
+
+if league_kind == 'сборная':
+    all_teams = sorted(df['сборная'].dropna().unique())
+else:
+    all_teams = sorted(df['клуб_название'].dropna().unique())
+
+# Кнопки быстрого выбора
+colSel1, colSel2, _ = st.columns([1, 1, 4])
+with colSel1:
+    if st.button('✅ Выбрать все', key='sel_all_teams'):
+        for t in all_teams:
+            st.session_state[f'chk_{league_kind}_{t}'] = True
+with colSel2:
+    if st.button('❌ Снять все', key='desel_all_teams'):
+        for t in all_teams:
+            st.session_state[f'chk_{league_kind}_{t}'] = False
+
+# Список всех команд с чекбоксами в 4 колонки (по алфавиту сверху вниз)
+with st.expander(f'📋 Выберите участников турнира (всего доступно: {len(all_teams)})', expanded=True):
+    cols = st.columns(4)
+    selected_teams = []
+    chunk_size = int(np.ceil(len(all_teams) / 4)) if all_teams else 1
+
+    for col_idx in range(4):
+        start = col_idx * chunk_size
+        end = start + chunk_size
+        with cols[col_idx]:
+            for offset, t_name in enumerate(all_teams[start:end]):
+                global_idx = start + offset
+                chk_key = f'chk_{league_kind}_{t_name}'
+                if chk_key not in st.session_state:
+                    st.session_state[chk_key] = (global_idx < 8)
+                if st.checkbox(t_name, key=chk_key):
+                    selected_teams.append(t_name)
+
+
+st.caption(f'Выбрано команд: **{len(selected_teams)}**')
+
+colL1, colL2, colL3 = st.columns([1.2, 1.2, 1.5])
+with colL1:
+    n_rounds = st.number_input('Матчей каждой пары', min_value=1, max_value=20, value=2, step=1)
+with colL2:
+    league_home_adv = st.checkbox('Учитывать домашнее поле', value=True, key='league_home_adv')
+with colL3:
+    league_home_str = st.slider('Сила домашнего поля', 0.0, 2.0, 1.0, 0.1, key='league_home_str', disabled=not league_home_adv)
+
+if st.button('🚀 Запустить турнир выбранных команд'):
+    if len(selected_teams) < 2:
+        st.warning('Выберите хотя бы 2 команды для проведения турнира.')
+    else:
+        built_teams = {}
+        with st.spinner(f'Подготовка составов ({len(selected_teams)} команд)...'):
+            for t_name in selected_teams:
+                t_data = cached_build_team(league_kind, t_name, team_readiness_hash(league_kind, t_name))
+                if t_data is not None:
+                    built_teams[t_name] = t_data
+
+        valid_teams = list(built_teams.keys())
+        n_t = len(valid_teams)
+
+        if n_t < 2:
+            st.warning('У выбранных команд недостаточно игроков.')
+        else:
+            table = {
+                t: {'Команда': t, 'И': 0, 'В': 0, 'Н': 0, 'П': 0, 'ЗМ': 0, 'ПМ': 0, 'РМ': 0, 'Очки': 0}
+                for t in valid_teams
+            }
+
+            total_matches = (n_t * (n_t - 1) // 2) * int(n_rounds)
+            progress_bar = st.progress(0, text=f'Симуляция турнира: 0 / {total_matches} матчей...')
+            done = 0
+
+            for i in range(n_t):
+                for j in range(i + 1, n_t):
+                    t1, t2 = valid_teams[i], valid_teams[j]
+                    for r in range(int(n_rounds)):
+                        if r % 2 == 0:
+                            h_name, a_name = t1, t2
+                        else:
+                            h_name, a_name = t2, t1
+
+                        res_h = built_teams[h_name]
+                        res_a = built_teams[a_name]
+
+                        sim = match_sim.simulate_match(
+                            res_h['lineup'], res_h['coach'],
+                            res_a['lineup'], res_a['coach'],
+                            bench_home=res_h['bench'],
+                            bench_away=res_a['bench'],
+                            home_adv_on=league_home_adv,
+                            home_adv_strength=league_home_str,
+                        )
+
+                        gh, ga = sim['score']['home'], sim['score']['away']
+
+                        table[h_name]['И'] += 1
+                        table[a_name]['И'] += 1
+                        table[h_name]['ЗМ'] += gh
+                        table[h_name]['ПМ'] += ga
+                        table[a_name]['ЗМ'] += ga
+                        table[a_name]['ПМ'] += gh
+
+                        if gh > ga:
+                            table[h_name]['В'] += 1
+                            table[h_name]['Очки'] += 3
+                            table[a_name]['П'] += 1
+                        elif ga > gh:
+                            table[a_name]['В'] += 1
+                            table[a_name]['Очки'] += 3
+                            table[h_name]['П'] += 1
+                        else:
+                            table[h_name]['Н'] += 1
+                            table[a_name]['Н'] += 1
+                            table[h_name]['Очки'] += 1
+                            table[a_name]['Очки'] += 1
+
+                        done += 1
+                        if done % max(1, total_matches // 40) == 0 or done == total_matches:
+                            progress_bar.progress(done / total_matches, text=f'Симуляция турнира: {done} / {total_matches} матчей...')
+
+            progress_bar.empty()
+
+            for t in valid_teams:
+                table[t]['РМ'] = table[t]['ЗМ'] - table[t]['ПМ']
+
+            df_table = pd.DataFrame(list(table.values())).sort_values(
+                by=['Очки', 'РМ', 'ЗМ'], ascending=[False, False, False]
+            ).reset_index(drop=True)
+            df_table.insert(0, 'Место', range(1, len(df_table) + 1))
+
+            st.session_state.league_table = {
+                'kind': league_kind,
+                'rounds': int(n_rounds),
+                'df': df_table,
+            }
+
+lt_res = st.session_state.get('league_table')
+if lt_res:
+    st.markdown(f"### 📋 Итоговая таблица ({lt_res['kind']}, кругов: {lt_res['rounds']})")
+    st.dataframe(
+        lt_res['df'],
+        hide_index=True,
+        use_container_width=True,
+        height=min(800, 40 * len(lt_res['df']) + 45)
+    )
