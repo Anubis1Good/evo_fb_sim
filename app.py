@@ -540,6 +540,22 @@ if res_home and res_away:
                 by=['Команда', 'КПД'], ascending=[True, False]
             )
             st.dataframe(df_pstats, hide_index=True, use_container_width=True)
+            colCopy1, colCopy2, _ = st.columns([1.8, 1.8, 3])
+            with colCopy1:
+                if st.button('📋 Скопировать без шапки (для Excel)'):
+                    try:
+                        df_pstats.to_clipboard(index=False, header=False, sep='\t', decimal='.')
+                        st.toast('✅ Строки скопированы! Вставляйте в Excel (Ctrl+V).')
+                    except Exception as err:
+                        st.error(f'Не удалось скопировать: {err}')
+            with colCopy2:
+                if st.button('📑 Скопировать только шапку'):
+                    try:
+                        df_pstats.iloc[0:0].to_clipboard(index=False, header=True, sep='\t')
+                        st.toast('✅ Шапка таблицы скопирована в буфер обмена!')
+                    except Exception as err:
+                        st.error(f'Не удалось скопировать: {err}')
+
 
 
         # ---- ЗАМЕНЫ ----
