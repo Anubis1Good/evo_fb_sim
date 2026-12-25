@@ -322,6 +322,10 @@ def simulate_match(lineup_home, coach_home,
                 'yellow': 0,
                 'red': 0,
                 'rating': start_rating,
+                'started': 1 if sub_in_min == 0 else 0,
+                'subbed_in': 0 if sub_in_min == 0 else 1,
+                'goals_conceded': 0,
+
             }
 
     for pos, plist in lineup_home.items():
@@ -381,6 +385,17 @@ def simulate_match(lineup_home, coach_home,
         if not cands and fallback_all:
             cands = get_all_on_pitch(lineup, include_gk=False)
         return cands
+    
+    def apply_conceded_goal_rating(def_lineup, gk_player, beaten_defender=None):
+        if gk_player is not None:
+            player_stats[gk_player['Имя_чистое']]['goals_conceded'] += 1
+            player_stats[gk_player['Имя_чистое']]['rating'] -= 0.50
+        for pos, plist in def_lineup.items():
+            if pos in ('ЦЗ', 'ЛЗ', 'ПЗ', 'ОПЗ'):
+                for p in plist:
+                    player_stats[p['Имя_чистое']]['rating'] -= 0.15
+        if beaten_defender is not None:
+            player_stats[beaten_defender['Имя_чистое']]['rating'] -= 0.25
 
     # ===================================================
     # КАРТОЧКИ, ЗАМЕНЫ, ТРАВМЫ
@@ -587,7 +602,7 @@ def simulate_match(lineup_home, coach_home,
             pen_rate = 0.12 if player_mod_map.get(passer['Имя_чистое'], {}).get('code') == 'flop' else 0.03
             player_stats[passer['Имя_чистое']]['rating'] -= pen_rate
             player_stats[interceptor['Имя_чистое']]['tackles_ok'] += 1
-            player_stats[interceptor['Имя_чистое']]['rating'] += 0.08
+            player_stats[interceptor['Имя_чистое']]['rating'] += 0.16
             if random() < 0.15:
                 events.append({
                     'minute': minute, 'type': 'interception', 'team': opp,
@@ -635,7 +650,7 @@ def simulate_match(lineup_home, coach_home,
 
             if random() > p_beat_def:
                 player_stats[defender['Имя_чистое']]['tackles_ok'] += 1
-                player_stats[defender['Имя_чистое']]['rating'] += 0.10
+                player_stats[defender['Имя_чистое']]['rating'] += 0.16
 
                 if random() < 0.28:
                     stats[opp]['fouls'] += 1
@@ -670,7 +685,11 @@ def simulate_match(lineup_home, coach_home,
                             player_stats[pen_taker['Имя_чистое']]['goals'] += 1
                             player_stats[pen_taker['Имя_чистое']]['shots'] += 1
                             player_stats[pen_taker['Имя_чистое']]['on_target'] += 1
-                            player_stats[pen_taker['Имя_чистое']]['rating'] += 1.0
+                            player_stats[pen_taker['Имя_чистое']]['rating'] += 0.75
+                            apply_conceded_goal_rating(l_def, gk)
+                            if gk is not None:
+                                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
+
                             events.append({
                                 'minute': minute, 'type': 'goal', 'team': side,
                                 'scorer': pen_taker['Имя_чистое'], 'assister': None,
@@ -704,7 +723,12 @@ def simulate_match(lineup_home, coach_home,
                             player_stats[fk_taker['Имя_чистое']]['goals'] += 1
                             player_stats[fk_taker['Имя_чистое']]['shots'] += 1
                             player_stats[fk_taker['Имя_чистое']]['on_target'] += 1
-                            player_stats[fk_taker['Имя_чистое']]['rating'] += 1.2
+                            player_stats[fk_taker['Имя_чистое']]['rating'] += 0.95
+                            apply_conceded_goal_rating(l_def, gk)
+
+                            if gk is not None:
+                                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
+
                             events.append({
                                 'minute': minute, 'type': 'goal', 'team': side,
                                 'scorer': fk_taker['Имя_чистое'], 'assister': None,
@@ -789,13 +813,18 @@ def simulate_match(lineup_home, coach_home,
                     player_stats[air_att['Имя_чистое']]['goals'] += 1
                     player_stats[air_att['Имя_чистое']]['shots'] += 1
                     player_stats[air_att['Имя_чистое']]['on_target'] += 1
-                    player_stats[air_att['Имя_чистое']]['rating'] += 1.2
+                    player_stats[air_att['Имя_чистое']]['rating'] += 0.95
+                    apply_conceded_goal_rating(l_def, gk)
+                    if gk is not None:
+                        player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
+
                     events.append({
                         'minute': minute, 'type': 'goal', 'team': side,
                         'scorer': air_att['Имя_чистое'], 'assister': None,
                         'detail': 'головой после углового'
                     })
             else:
+                player_stats[shooter['Имя_чистое']]['rating'] -= 0.06
                 events.append({
                     'minute': minute, 'type': 'miss', 'team': side,
                     'detail': f"{shooter['Имя_чистое']} пробил мимо"
@@ -805,6 +834,7 @@ def simulate_match(lineup_home, coach_home,
         # Удар в створ!
         stats[side]['on_target'] += 1
         player_stats[shooter['Имя_чистое']]['on_target'] += 1
+        player_stats[shooter['Имя_чистое']]['rating'] += 0.06
 
         p_goal = 0.16 + 0.18 * (_sigmoid((shot_stat - gk_stat) / 30.0) - 0.5) * 2.0
         p_goal *= (1.0 + _perk_sum(sh_perks, 'goal'))
@@ -836,12 +866,19 @@ def simulate_match(lineup_home, coach_home,
             if assister is not None and assister['Имя_чистое'] != shooter['Имя_чистое'] and random() < CONFIG['assist_chance']:
                 assister_name = assister['Имя_чистое']
                 player_stats[assister_name]['assists'] += 1
-                player_stats[assister_name]['rating'] += 0.7
+                player_stats[assister_name]['rating'] += 0.85
+
+            # Предголевой пас (если атаку начал полузащитник, а ассистировал вингер/форвард)
+            if passer['Имя_чистое'] not in (shooter['Имя_чистое'], assister_name):
+                player_stats[passer['Имя_чистое']]['rating'] += 0.25
 
             player_stats[shooter['Имя_чистое']]['goals'] += 1
-            player_stats[shooter['Имя_чистое']]['rating'] += 1.2
+            player_stats[shooter['Имя_чистое']]['rating'] += 0.95
+            apply_conceded_goal_rating(l_def, gk, beaten_defender=None if is_long_shot else defender)
+
             if gk is not None:
-                player_stats[gk['Имя_чистое']]['rating'] -= 0.25
+                player_stats[gk['Имя_чистое']]['rating'] -= 0.5
+                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
 
             detail_txt = 'дальним ударом' if is_long_shot else ('гол' if assister_name else 'индивидуальный проход')
             events.append({
@@ -931,16 +968,27 @@ def simulate_match(lineup_home, coach_home,
         end_m = st['sub_out'] if st['sub_out'] is not None else 90
         st['minutes'] = max(1, end_m - st['sub_in'])
 
-    # ---- Бонус сухого матча для вратарей и защитников ----
+    # ---- Бонус сухого матча по линиям (пропорционально сыгранным минутам) ----
+    clean_sheet_bonus = {
+        'В': 0.80,
+        'ЦЗ': 0.75,
+        'ЛЗ': 0.70, 'ПЗ': 0.70,
+        'ОПЗ': 0.60,
+        'ЦПЗ': 0.45,
+        'ЛПЗ': 0.35, 'ППЗ': 0.35,
+        'АПЗ': 0.25,
+        'ОФ': 0.15,
+        'ЦН': 0.10,
+    }
     for side, opp in (('home', 'away'), ('away', 'home')):
         if score[opp] == 0:
             for name, st in player_stats.items():
-                if st['team'] == side and st['pos'] in ('В', 'ЦЗ', 'ЛЗ', 'ПЗ', 'ОПЗ') and st['minutes'] >= 45:
-                    st['rating'] += 0.5
-
+                if st['team'] == side and st['minutes'] > 0:
+                    time_share = min(1.0, st['minutes'] / 90.0)
+                    st['rating'] += clean_sheet_bonus.get(st['pos'], 0.25) * time_share
 
     for st in player_stats.values():
-        st['rating'] = round(float(np.clip(st['rating'], 4.0, 10.0)), 1)
+        st['rating'] = round(max(0.0, float(st['rating'])), 1)
 
     total_eps = possession_episodes['home'] + possession_episodes['away']
     if total_eps > 0:

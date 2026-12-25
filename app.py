@@ -510,6 +510,7 @@ if res_home and res_away:
         st.markdown('### 📊 Статистика игроков и КПД')
         p_stats = result.get('player_stats', {})
         if p_stats:
+            max_kpd = max(st_data['rating'] for st_data in p_stats.values())
             p_rows = []
             for p_name, st_data in p_stats.items():
                 team_name = team_home if st_data['team'] == 'home' else team_away
@@ -519,22 +520,27 @@ if res_home and res_away:
                     'Поз': st_data['pos'],
                     'Игрок': p_name,
                     'Мин': st_data['minutes'],
+                    'MVP': 1 if st_data['rating'] == max_kpd else 0,
                     'КПД': st_data['rating'],
                     'Голы': st_data['goals'],
                     'Ассисты': st_data['assists'],
                     'Удары': st_data['shots'],
                     'В створ': st_data['on_target'],
                     'Пасы': total_passes,
-                    'Точные пасы': st_data['passes_ok'],
+                    'Точпасы': st_data['passes_ok'],
                     'Отборы': st_data['tackles_ok'],
                     'Сэйвы': st_data['saves'] if st_data['pos'] == 'В' else 0,
+                    'Пропущено': st_data.get('goals_conceded', 0) if st_data['pos'] == 'В' else 0,
                     'ЖК': st_data['yellow'],
                     'КК': st_data['red'],
+                    'Старт': st_data.get('started', 1),
+                    'Замена': st_data.get('subbed_in', 0),
                 })
             df_pstats = pd.DataFrame(p_rows).sort_values(
                 by=['Команда', 'КПД'], ascending=[True, False]
             )
             st.dataframe(df_pstats, hide_index=True, use_container_width=True)
+
 
         # ---- ЗАМЕНЫ ----
         subs = [e for e in result['events']
