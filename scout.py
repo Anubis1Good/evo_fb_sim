@@ -37,17 +37,43 @@ if st.button('🔄 Обновить базу из players.xlsx'):
 # =========================================================
 # ВЫБОР КОМАНДЫ
 # =========================================================
-col1, col2, col3 = st.columns([1, 2, 2])
+col1, col_prev, col2, col_next, col3 = st.columns([1.1, 0.35, 2.0, 0.35, 1.5])
+
 with col1:
-    kind = st.radio('Тип команды', ['клуб', 'сборная'], horizontal=True)
+    kind = st.radio('Тип команды', ['клуб', 'сборная'], horizontal=True, key='scout_kind')
+
+if kind == 'клуб':
+    names = sorted(df['клуб_название'].dropna().unique())
+else:
+    names = sorted(df['сборная'].dropna().unique())
+
+sel_key = f'scout_team_{kind}'
+if sel_key not in st.session_state or st.session_state[sel_key] not in names:
+    st.session_state[sel_key] = names[0] if names else None
+
+def _switch_team(step):
+    if names:
+        idx = names.index(st.session_state[sel_key])
+        st.session_state[sel_key] = names[(idx + step) % len(names)]
+        st.session_state.scout_candidates = None
+
+with col_prev:
+    st.write('')
+    st.write('')
+    st.button('⬅️', help='Предыдущая команда', use_container_width=True, on_click=_switch_team, args=(-1,))
+
 with col2:
-    if kind == 'клуб':
-        names = sorted(df['клуб_название'].dropna().unique())
-    else:
-        names = sorted(df['сборная'].dropna().unique())
-    team_name = st.selectbox('Выберите команду', names)
+    team_name = st.selectbox('Выберите команду', names, key=sel_key)
+
+with col_next:
+    st.write('')
+    st.write('')
+    st.button('➡️', help='Следующая команда', use_container_width=True, on_click=_switch_team, args=(1,))
+
 with col3:
+    st.write('')
     use_coach = st.checkbox('Учитывать буст главного тренера', value=True)
+
 
 team_full = M.get_team(df, kind, team_name)
 
@@ -293,6 +319,7 @@ with colRight:
             'ОРЭ': round(float(p['ОРЭ']), 1),
             'ОРЭ с тренером': round(float(p['ОРЭ_итог']), 1),
             'Перк': M.perk_display(p['Перки']),
+            'Сост': int(p.get('Состояние', 0)),
             'Аура': int(p['Аура']),
             'Скор': int(p['Скорость']),
             'Удар': int(p['Удар']),
@@ -312,8 +339,9 @@ st.markdown('## 🔎 Поиск усиления на позицию')
 colF1, colF2, colF3, colF4 = st.columns([1.2, 1.5, 1.5, 1.3])
 
 with colF1:
-    search_pos = st.selectbox('Целевая позиция', ALL_POSITIONS, index=0)
-    include_univ = st.checkbox('Учитывать универсалов (спец2/3/перк)', value=True)
+    search_pos = st.selectbox('Целевая позиция', ALL_POSITIONS + ['Т'], index=0)
+    include_univ = st.checkbox('Учитывать универсалов (спец2/3/перк)', value=True, disabled=(search_pos == 'Т'))
+
 
 with colF2:
     # Собираем все доступные гражданства из всей базы
@@ -336,16 +364,29 @@ with colF3:
     )
     ore_delta = st.slider(
         'Допуск ± от среднего ОРЭ команды',
-        min_value=1.0, max_value=40.0, value=8.0, step=0.5,
+        min_value=1.0, max_value=40.0, value=10.0, step=0.5,
         disabled=not use_ore_filter
     )
 
 with colF4:
     exclude_own = st.checkbox('Исключить игроков текущей команды', value=True)
-    only_transfer_list = st.checkbox('Только выставленные на трансфер (НаТран)', value=False)
+    st.markdown('**Статус (`НаТран`):**')
+    tr_2 = st.checkbox('2 — Свободный агент', value=True)
+    tr_1 = st.checkbox('1 — На трансфере', value=True)
+    tr_0 = st.checkbox('0 — Можно купить', value=True)
+    tr_m1 = st.checkbox('-1 — Нельзя купить', value=False)
+    tr_m2 = st.checkbox('-2 — Тренер (нельзя назначить)', value=False)
+    tr_m3 = st.checkbox('-3 — Тренер в сборной', value=False)
+
+
+if 'scout_candidates' not in st.session_state:
+    st.session_state.scout_candidates = None
 
 if st.button('🔍 Найти кандидатов на позицию'):
-    pool = df[df['позиция'] != 'Т'].copy()
+    if search_pos == 'Т':
+        pool = df[df['позиция'] == 'Т'].copy()
+    else:
+        pool = df[df['позиция'] != 'Т'].copy()
     pool['Готовность'] = 0
 
     # 1. Исключаем свою команду при необходимости
@@ -355,9 +396,30 @@ if st.button('🔍 Найти кандидатов на позицию'):
         else:
             pool = pool[pool['сборная'] != team_name]
 
-    # 2. Фильтр "НаТран" (если колонка есть и включена галочка)
-    if only_transfer_list and 'НаТран' in pool.columns:
-        pool = pool[pool['НаТран'].fillna(0).astype(str).str.strip().isin(['1', 'Да', 'да', 'True', 'true', '+'])]
+    # 2. Фильтр по всем кодам в колонке "НаТран"
+    # 2. Ищем колонку, начинающуюся на "НаТран" (на случай обрезанного имени или пробелов)
+    nt_col = next((c for c in pool.columns if str(c).strip().startswith('НаТран')), None)
+    if nt_col is not None:
+        allowed_codes = []
+        if tr_2:
+            allowed_codes.append(2)
+        if tr_1:
+            allowed_codes.append(1)
+        if tr_0:
+            allowed_codes.append(0)
+        if tr_m1:
+            allowed_codes.append(-1)
+        if tr_m2:
+            allowed_codes.append(-2)
+        if tr_m3:
+            allowed_codes.append(-3)
+
+        raw_nt = pool[nt_col].astype(str).str.strip().str.replace(',', '.')
+        nt_numeric = pd.to_numeric(raw_nt, errors='coerce').fillna(999).astype(int)
+        pool = pool[nt_numeric.isin(allowed_codes)]
+    else:
+        st.warning(f"Колонка 'НаТран' не найдена в таблице! Доступные колонки: {list(pool.columns)}")
+
 
     # 3. Фильтр по гражданству (проверяем оба паспорта: гражд1 и гражд2)
     if use_cit_filter and selected_cits:
@@ -366,17 +428,17 @@ if st.button('🔍 Найти кандидатов на позицию'):
         cit_mask = g1_col.isin(selected_cits) | g2_col.isin(selected_cits)
         pool = pool[cit_mask]
 
-    # 4. Отбор по позиции и расчёт ОРЭ на целевой позиции
-    # 4. Примеряем буст нашего тренера на кандидатов (если галочка включена)
-    if use_coach and coach is not None:
+    # 4. Примеряем буст тренера (только для игроков)
+    if search_pos != 'Т' and use_coach and coach is not None:
         pool = M.apply_coach_to_team(pool, coach)
         pool['ОРЭ_база_тренер'] = pool['ОРЭ'].astype(float) * (1.0 + pool['Тренер_буст'])
     else:
         pool['ОРЭ_база_тренер'] = pool['ОРЭ'].astype(float)
 
-    # 5. Отбор по позиции и расчёт ОРЭ на целевой позиции
-    if search_pos == 'В':
-        pool = pool[pool['позиция'] == 'В'].copy()
+    # 5. Отбор по позиции и расчёт ОРЭ
+    if search_pos in ('В', 'Т'):
+        if search_pos == 'В':
+            pool = pool[pool['позиция'] == 'В'].copy()
         pool['ОРЭ_на_поз'] = pool['ОРЭ_база_тренер']
     else:
         pool = pool[pool['позиция'] != 'В'].copy()
@@ -389,6 +451,7 @@ if st.button('🔍 Найти кандидатов на позицию'):
             pool['ОРЭ_на_поз'] = pool['ОРЭ_база_тренер']
 
 
+
     # 5. Фильтр по диапазону ОРЭ относительно среднего рейтинга команды
     if use_ore_filter and len(pool) > 0:
         min_ore = team_avg_ore - ore_delta
@@ -396,9 +459,8 @@ if st.button('🔍 Найти кандидатов на позицию'):
         pool = pool[(pool['ОРЭ_на_поз'] >= min_ore) & (pool['ОРЭ_на_поз'] <= max_ore)]
 
     if len(pool) == 0:
-        st.info('По заданным фильтрам кандидатов не найдено. Попробуйте расширить допуск ±ОРЭ или отключить часть фильтров.')
+         st.session_state.scout_candidates = pd.DataFrame()
     else:
-        st.success(f'Найдено кандидатов: **{len(pool)}**')
         res_rows = []
         for _, p in pool.sort_values('ОРЭ_на_поз', ascending=False).iterrows():
             specs = [str(p[c]) for c in ('спец1', 'спец2', 'спец3') if pd.notna(p.get(c)) and str(p[c]).strip()]
@@ -410,6 +472,8 @@ if st.button('🔍 Найти кандидатов на позицию'):
                 'Сборная': str(p['сборная']).strip() if pd.notna(p.get('сборная')) and str(p['сборная']).strip() else '—',
                 'Гражданство': ', '.join(dict.fromkeys(cits)) if cits else '—',
                 'Спец.': ' / '.join(specs) if specs else '—',
+                'ОР': round(float(p['ОР']), 1),
+                'Сост': int(p.get('Состояние', 0)),
                 'ОРЭ': round(float(p['ОРЭ']), 1),
                 f'ОРЭ ({search_pos})': round(float(p['ОРЭ_на_поз']), 1),
                 'Перк': M.perk_display(p['Перки']),
@@ -423,7 +487,7 @@ if st.button('🔍 Найти кандидатов на позицию'):
                         row_dict[extra_col] = val
 
             row_dict.update({
-                'Аура': int(p['Аура']),
+                'Аура': int(p['Аура']) if pd.notna(p.get('Аура')) else 0,
                 'Скор': int(p['Скорость']),
                 'Удар': int(p['Удар']),
                 'Пас': int(p['Пас']),
@@ -432,5 +496,61 @@ if st.button('🔍 Найти кандидатов на позицию'):
                 'Такт': int(p['Тактика']),
             })
             res_rows.append(row_dict)
+        st.session_state.scout_candidates = pd.DataFrame(res_rows)
 
-        st.dataframe(pd.DataFrame(res_rows), hide_index=True, use_container_width=True)
+# Выводим сохранённую таблицу (не пропадает при нажатии других кнопок)
+cand_df = st.session_state.scout_candidates
+if cand_df is not None:
+    if len(cand_df) == 0:
+        st.info('По заданным фильтрам кандидатов не найдено. Попробуйте расширить допуск ±ОРЭ или отключить часть фильтров.')
+    else:
+        st.success(f'Найдено кандидатов: **{len(cand_df)}**')
+        st.dataframe(cand_df, hide_index=True, use_container_width=True)
+# =========================================================
+# БЫСТРЫЙ РАНДОМАЙЗЕР (-20 .. +20) ОДНОЙ КНОПКОЙ
+# =========================================================
+import time
+
+st.markdown('---')
+st.markdown('### 🎲 Генератор случайного значения (-20 .. +20)')
+
+if 'scout_rand_val' not in st.session_state:
+    st.session_state.scout_rand_val = int(np.random.randint(-20, 21))
+    st.session_state.scout_roll_num = 1
+
+colR1, colR2, _ = st.columns([1.2, 2.0, 3.0])
+
+with colR1:
+    num_placeholder = st.empty()
+    num_placeholder.metric(
+        'Выпавшее число',
+        f"{st.session_state.scout_rand_val:+d}",
+        delta=f"бросок #{st.session_state.scout_roll_num}",
+        delta_color='off'
+    )
+
+with colR2:
+    st.write('')
+    if st.button('🎲 Сгенерировать и скопировать'):
+        # Короткое минималистичное мигание при обновлении
+        num_placeholder.metric('Выпавшее число', '...', delta='обновление...', delta_color='off')
+        time.sleep(0.08)
+
+        final_val = int(np.random.randint(-20, 21))
+        st.session_state.scout_rand_val = final_val
+        st.session_state.scout_roll_num += 1
+
+        num_placeholder.metric(
+            'Выпавшее число',
+            f"{final_val:+d}",
+            delta=f"бросок #{st.session_state.scout_roll_num}",
+            delta_color='off'
+        )
+
+        try:
+            pd.Series([final_val]).to_clipboard(index=False, header=False)
+            st.toast(f"Скопировано: {final_val}")
+        except Exception as err:
+            st.error(f"Ошибка копирования: {err}")
+
+
