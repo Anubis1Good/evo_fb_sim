@@ -229,6 +229,9 @@ def augment_with_phantoms(team: pd.DataFrame,
 
     return pd.concat([team, phantom_df], axis=0)
 
+# =========================================================
+# 6. ПОДБОР СОСТАВА ПО ОР_ЭФФ (С УЧЁТОМ ТРЕНЕРА, ГОТОВНОСТИ И ПЕРКА 16)
+# =========================================================
 def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
     if seed_val is not None:
         np.random.seed(seed_val)
@@ -240,21 +243,46 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
     used = set()
 
     pos_arr = players['позиция'].values
-    or_arr = players['ОР'].astype(float).values
 
+    # Берём готовый ОР_эфф (в нём уже учтены буст тренера и готовность)
+    if 'ОР_эфф' in players.columns:
+        eff_or_arr = players['ОР_эфф'].astype(float).values
+    else:
+        base_means = players[STATS].astype(float).values.mean(axis=1)
+        ready_arr = players['Готовность'].astype(float).values / 100.0
+        eff_or_arr = base_means * (1.0 + ready_arr)
+
+    # 1. Выбираем лучшего вратаря по текущему ОР_эфф
     gk_indices = np.where(pos_arr == 'В')[0]
     if len(gk_indices) > 0:
-        best_gk_i = gk_indices[np.argmax(or_arr[gk_indices])]
+        best_gk_i = gk_indices[np.argmax(eff_or_arr[gk_indices])]
         gk_best = players.iloc[best_gk_i]
         lineup['В'] = [gk_best]
         used.add(gk_best.name)
 
-    # Предвычисляем базовый рейтинг с готовностью один раз на всех игроков (векторно)
-    base_means = players[STATS].astype(float).values.mean(axis=1)
-    ready_arr = players['Готовность'].astype(float).values / 100.0
-    base_with_ready = base_means * (1.0 + ready_arr)
+    # 2. Штраф -7.5 для перка 16 (Суперзамена) и бонус за полезные перки при выборе старта
+    perk_priority_bonus = np.zeros(N)
+    for i in range(N):
+        p_list = _parse_perks(players.iloc[i].get('Перки'))
+        for pk in p_list:
+            if pk == 16:
+                perk_priority_bonus[i] -= 7.5
+            elif pk in (10, 13, 14):
+                perk_priority_bonus[i] += 6.0
+            elif pk in (1, 6, 7, 8, 20, 21, 24, 29, 30):
+                perk_priority_bonus[i] += 3.5
+            elif pk > 0:
+                perk_priority_bonus[i] += 2.0
 
-    # Считаем матрицу штрафов по уникальным позициям схемы
+    # Вратарь выбирается с учётом его перка (например, ★29 или ★30)
+    gk_indices = np.where(pos_arr == 'В')[0]
+    if len(gk_indices) > 0:
+        gk_scores = eff_or_arr[gk_indices] + perk_priority_bonus[gk_indices]
+        best_gk_i = gk_indices[np.argmax(gk_scores)]
+        gk_best = players.iloc[best_gk_i]
+        lineup['В'] = [gk_best]
+        used.add(gk_best.name)
+
     unique_pos = list(set(positions))
     pen_map = {}
     for upos in unique_pos:
@@ -262,14 +290,14 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
 
     R = np.zeros((N, len(positions)))
     for j, pos in enumerate(positions):
-        R[:, j] = base_with_ready * (1.0 - pen_map[pos])
+        R[:, j] = np.maximum(0.0, eff_or_arr * (1.0 - pen_map[pos]) + perk_priority_bonus)
+
 
     pos_to_orig = {i: players.index[i] for i in range(N)}
     orig_to_pos = {v: k for k, v in pos_to_orig.items()}
     used_pos_idx = {orig_to_pos[idx] for idx in used if idx in orig_to_pos}
 
     is_phantom = np.array([str(x).startswith('Н.И.') for x in players['Имя_чистое']], dtype=bool)
-
     R = R * np.where(is_phantom[:, None], 0.7, 1.0)
 
     real_mask = ~is_phantom
@@ -317,66 +345,111 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
         lineup.setdefault(pos, []).append(player)
         used.add(orig_idx)
 
+    # 3. Суммарный рейтинг выбранного состава с учётом ценности перков для подбора схемы
     total = 0.0
     for pos, plist in lineup.items():
         for pl in plist:
-            if pos == 'В':
-                total += float(pl['ОР'])
-            else:
-                total += effective_rating(pl, pos)
+            base_v = float(pl.get('ОР_эфф', pl['ОР']))
+            if pos != 'В':
+                base_v *= (1.0 - position_penalty(pl, pos))
+
+            p_bonus = 0.0
+            for pk in _parse_perks(pl.get('Перки')):
+                if pk in (10, 13, 14):
+                    p_bonus += 3.0
+                elif pk in (1, 6, 7, 8, 20, 21, 24, 29, 30):
+                    p_bonus += 1.8
+                elif pk > 0 and pk != 16:
+                    p_bonus += 1.0
+
+            total += base_v + p_bonus
 
     return lineup, total, used
 
 
-# =========================================================
-# 7. СКАМЕЙКА
-# =========================================================
-def pick_bench(players: pd.DataFrame, schema_vec, used_idx, max_bench=10):
-    positions = schema_to_positions(schema_vec)
 
+# =========================================================
+# 7. СКАМЕЙКА (БАЛАНС ПО ЛИНИЯМ: ВРАТАРЬ + 3 ЗАЩ + 4 ПЗ + 3 НАП)
+# =========================================================
+def pick_bench(players: pd.DataFrame, schema_vec, used_idx, max_bench=11):
     rest = players.drop(index=list(used_idx), errors='ignore').copy()
     rest = rest[rest['позиция'] != 'Т']
-    rest_no_gk = rest[rest['позиция'] != 'В'].copy()
 
-    real_mask = ~rest_no_gk['Имя_чистое'].astype(str).str.startswith('Н.И.')
-    real_players = rest_no_gk[real_mask].copy()
-    phantoms = rest_no_gk[~real_mask].copy()
+    real_mask = ~rest['Имя_чистое'].astype(str).str.startswith('Н.И.')
+    real_players = rest[real_mask].copy()
+    phantoms = rest[~real_mask].copy()
+
+    def _bench_priority(row):
+        base = float(row.get('ОР_эфф', row.get('ОРЭ', row['ОР'])))
+        perks = _parse_perks(row.get('Перки'))
+        bonus = 0.0
+        if 16 in perks:
+            bonus += 10.0
+        if any(p in perks for p in (22, 23, 26)) or pd.notna(row.get('спец2')):
+            bonus += 3.0
+        return base + bonus
+
+    def _native_pos(p):
+        sp1 = p.get('спец1')
+        return str(sp1).strip() if pd.notna(sp1) and str(sp1).strip() else str(p.get('позиция', '—'))
 
     bench = []
-    bench_idx = set()
+    picked_indices = set()
 
-    for pos in sorted(set(positions)):
-        cand = real_players[~real_players.index.isin(bench_idx)]
-        if len(cand) == 0:
-            break
-        cand = cand.copy()
-        cand['score'] = cand.apply(lambda r: effective_rating(r, pos), axis=1)
-        best = cand.sort_values('score', ascending=False).iloc[0]
-        bench.append((pos, best))
-        bench_idx.add(best.name)
-        if len(bench) >= max_bench:
-            break
+    if len(real_players) > 0:
+        real_players['_bscore'] = real_players.apply(_bench_priority, axis=1)
+        real_players = real_players.sort_values('_bscore', ascending=False)
 
-    rest2 = real_players[~real_players.index.isin(bench_idx)].copy()
-    rest2 = rest2.sort_values('ОР', ascending=False)
-    for _, p in rest2.iterrows():
-        if len(bench) >= max_bench:
-            break
-        real_pos = p.get('спец1') or p.get('позиция') or '—'
-        bench.append((str(real_pos), p))
+        # 1. Резервный вратарь (1 место)
+        gks = real_players[real_players['позиция'] == 'В']
+        if len(gks) > 0:
+            gk_sub = gks.iloc[0]
+            bench.append(('В', gk_sub))
+            picked_indices.add(gk_sub.name)
 
-    if len(bench) < 5 and len(phantoms) > 0:
-        ph_sorted = phantoms.sort_values('ОР', ascending=False).head(3)
-        for _, p in ph_sorted.iterrows():
+        field_real = real_players[real_players['позиция'] != 'В']
+
+        # Квоты по линиям: 3 защитника, 4 полузащитника, 3 нападающих
+        quotas = [
+            ('DEF', 3),
+            ('MID', 4),
+            ('ATT', 3),
+        ]
+
+        for grp, limit in quotas:
+            cnt = 0
+            for idx, p in field_real.iterrows():
+                if idx in picked_indices:
+                    continue
+                p_grp = POS_TO_GROUP.get(p.get('позиция'), 'MID')
+                if p_grp == grp:
+                    bench.append((_native_pos(p), p))
+                    picked_indices.add(idx)
+                    cnt += 1
+                    if cnt >= limit:
+                        break
+
+        # Если в какой-то линии не хватило игроков (например, в клубе всего 2 нападающих),
+        # добиваем оставшиеся слоты до max_bench лучшими из оставшихся полевых игроков
+        for idx, p in field_real.iterrows():
             if len(bench) >= max_bench:
                 break
-            real_pos = p.get('спец1') or p.get('позиция') or '—'
-            bench.append((str(real_pos), p))
+            if idx not in picked_indices:
+                bench.append((_native_pos(p), p))
+                picked_indices.add(idx)
+
+    # Если реальных запасных меньше 6, добиваем фантомами разных линий
+    if len(bench) < 6 and len(phantoms) > 0:
+        ph_sorted = phantoms.sort_values('ОР', ascending=False).head(6 - len(bench))
+        for _, p in ph_sorted.iterrows():
+            bench.append((_native_pos(p), p))
 
     coach_df = players[players['позиция'] == 'Т']
     coach = coach_df.sort_values('ОР', ascending=False).iloc[0] if len(coach_df) else None
 
     return bench, coach
+
+
 
 # =========================================================
 # 8. АВТО-ПОДБОР СХЕМЫ

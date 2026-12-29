@@ -2,6 +2,7 @@
 import numpy as np
 from random import random, choice, randint, shuffle
 import copy
+import main as M
 
 # =========================================================
 # CONFIG — ВСЕ КОЭФФИЦИЕНТЫ В ОДНОМ МЕСТЕ
@@ -33,41 +34,45 @@ CONFIG = {
 }
 
 # =========================================================
-# ПЕРКИ -> МОДИФИКАТОРЫ
+# ПЕРКИ -> МОДИФИКАТОРЫ (СБАЛАНСИРОВАННЫЙ РЕЙТИНГ)
 # =========================================================
 PERK_MODS = {
     0:  {},
-    1:  {'shot': 0.10, 'goal': 0.05, 'range': 0.30},
-    2:  {'shot': 0.08, 'goal': 0.04},
-    3:  {'dribble': 0.15},
-    4:  {'dribble': 0.12, 'shot': 0.05},
-    5:  {'shot': 0.10, 'goal': 0.06, 'dribble': 0.05},
-    6:  {'shot': 0.05, 'card_receive': -0.05},
-    7:  {'goal': 0.35, 'shot': 0.15, 'poacher': 0.40},  # БОМБАРДИР
-    8:  {'assist': 0.15, 'pass_': 0.08},
-    9:  {'shot': 0.07, 'goal': 0.04},
-    10: {'pass_': 0.10, 'shot': 0.08, 'dribble': 0.08, 'tackle': 0.05, 'intercept': 0.05, 'aura': 0.05},
-    11: {'tackle': 0.10, 'shot': 0.05, 'card': 0.10},
-    12: {'variance': 0.20},
-    13: {'aura': 0.15, 'pass_': 0.05, 'shot': 0.05},
-    14: {'pass_': 0.05, 'shot': 0.05, 'dribble': 0.05, 'tackle': 0.05},
-    15: {'pass_': 0.10, 'dribble': 0.05},
-    16: {'super_sub': 0.20},
-    17: {'assist': 0.10, 'pass_': 0.08},
-    18: {'intercept': 0.15, 'tackle': 0.10},
-    19: {'dribble': 0.10, 'pass_': 0.08, 'penalty_earn': 0.10},
-    20: {'rebound': 0.25},
-    21: {'shot': 0.10, 'goal': 0.05, 'range': 0.20},
-    22: {'pass_': 0.10},
-    23: {'dribble': 0.10, 'speed': 0.10},
-    24: {'pass_': 0.20, 'assist': 0.10},
-    25: {'variance': 0.30},
-    26: {'tackle': 0.10, 'intercept': 0.05},
-    27: {'tackle': 0.15},
-    28: {'offside_trap': 0.15},
-    29: {'save': 0.22},
-    30: {'tackle': 0.12},
-    31: {'pass_': 0.10, 'clearance': 0.15},
+    # --- S-ТИР: ЭЛИТНЫЕ СИСТЕМНЫЕ ПЕРКИ (10, 13, 14) ---
+    10: {'all_stats': 0.12, 'pass_': 0.08, 'shot': 0.08, 'dribble': 0.08, 'tackle': 0.08, 'intercept': 0.08, 'aura': 0.10},
+    13: {'all_stats': 0.10, 'team_aura': 0.05, 'duel_debuff': 0.10, 'aura': 0.15},
+    14: {'all_stats': 0.14, 'dribble': 0.14, 'goal': 0.14, 'pass_': 0.14, 'tackle': 0.12},
+
+    # --- A-ТИР: КЛЮЧЕВЫЕ РОЛЕВЫЕ ПЕРКИ (6, 7, 8 И ОСТАЛЬНЫЕ) ---
+    6:  {'header': 0.25, 'dribble': 0.15, 'foul_draw': 0.15},                  # Воздушный таран (навесы + корпус + фолы)
+    7:  {'goal': 0.20, 'shot': 0.12, 'poacher': 0.22},                         # Бомбардир (завершение в штрафной)
+    8:  {'assist': 0.25, 'pass_': 0.18, 'playmaker': 0.20},                    # Ассистент (голевые передачи)
+
+    1:  {'shot': 0.24, 'goal': 0.06, 'range': 0.25},                           # Пушечный дальний удар
+    21: {'shot': 0.10, 'goal': 0.18, 'range': 0.25},                           # Прицельный дальний удар
+    2:  {'shot': 0.08, 'goal': 0.16},                                          # Завершитель атак
+    3:  {'dribble': 0.20},                                                     # Дриблёр
+    4:  {'dribble': 0.14, 'shot': 0.08},                                       # Технарь
+    5:  {'shot': 0.10, 'goal': 0.10, 'dribble': 0.08},                         # Универсальный форвард
+    9:  {'goal': 0.12, 'pass_': 0.12, 'assist': 0.12},                         # Форвард-комбинатор
+    11: {'tackle': 0.14, 'card': 0.10, 'injury_inflict': 0.14},                # Жёсткий отбор + травмы сопернику
+    12: {'chaos_min': -0.15, 'chaos_max': 0.25},                               # Непредсказуемый джокер
+    15: {'pass_': 0.12, 'dribble': 0.08, 'shot': 0.14},                        # Атакующий диспетчер
+    16: {'super_sub': 0.25},                                                   # Суперзамена
+    17: {'assist': 0.16, 'pass_': 0.12},                                       # Тонкий пас
+    18: {'intercept': 0.18, 'tackle': 0.12},                                   # Перехватчик
+    19: {'dribble': 0.12, 'pass_': 0.10, 'penalty_earn': 0.15},                # Провокатор в штрафной
+    20: {'rebound': 0.30},                                                     # Король добиваний
+    22: {'pass_': 0.15},                                                       # Универсальный полузащитник
+    23: {'dribble': 0.14, 'speed': 0.12},                                      # Фланговый универсал
+    24: {'pass_': 0.22, 'assist': 0.14},                                       # Плеймейкер
+    25: {'chaos_min': -0.25, 'chaos_max': 0.40},                               # Безумный хаос
+    26: {'tackle': 0.14, 'intercept': 0.08},                                   # Центральный волнорез
+    27: {'tackle': 0.20},                                                      # Мастер подкатов
+    28: {'offside_trap': 0.24},                                                # Офсайдная ловушка
+    29: {'set_piece_save': 0.32},                                              # Вратарь: мастер пенальти и штрафных
+    30: {'sweeper_gk': 0.28},                                                  # Вратарь-чистильщик (выход 1-на-1)
+    31: {'gk_playmaker': 0.18},                                                # Вратарь-распасовщик (ассисты/предассисты)
 }
 
 # =========================================================
@@ -121,7 +126,6 @@ def _roll_match_modifiers(lineup_home, lineup_away):
         'legendary_team': None,
     }
 
-    # 1. Погода или судейский фактор
     if random() < CONFIG['env_modifier_chance']:
         env_pool = [
             {'code': 'rain', 'title': '🌧 Ливень и вязкое поле', 'type': 'info',
@@ -137,7 +141,6 @@ def _roll_match_modifiers(lineup_home, lineup_away):
         ]
         mods['env'] = choice(env_pool)
 
-    # 2. Легендарный матч (+50%) или командные баффы/дебаффы
     if random() < CONFIG['legendary_match_chance']:
         lt = choice(['home', 'away'])
         mods['legendary_team'] = lt
@@ -164,7 +167,6 @@ def _roll_match_modifiers(lineup_home, lineup_away):
             if random() < CONFIG['team_modifier_chance']:
                 mods[f'{side}_team'] = choice(team_pool)
 
-    # 3. Индивидуальные всплески или провалы
     all_starters = []
     for pos, plist in lineup_home.items():
         for p in plist:
@@ -189,7 +191,6 @@ def _roll_match_modifiers(lineup_home, lineup_away):
                 })
 
     return mods
-
 
 # =========================================================
 # СИМУЛЯЦИЯ МАТЧА
@@ -218,7 +219,6 @@ def simulate_match(lineup_home, coach_home,
     if max_substitutions is None:
         max_substitutions = CONFIG['max_subs']
 
-    # ---- Генерация случайных условий матча ----
     mods = _roll_match_modifiers(lineup_home, lineup_away)
     env_code = mods['env']['code'] if mods['env'] else None
     tmod_code = {
@@ -245,21 +245,53 @@ def simulate_match(lineup_home, coach_home,
         'away': get_team_base_mult('away'),
     }
 
-    # ---- Состояние игроков, усталость, карточки и статистика ----
     fatigue = {}
     yellow_cards = {}
     active_subs = {'home': set(), 'away': set()}
     player_stats = {}
 
-    def eff_stat(player, stat, side):
+    def _team_aura_bonus(side):
+        """Считает командный бонус от перка 13 (Великая аура) на поле (макс. +10%)."""
+        l_curr = lineup_home if side == 'home' else lineup_away
+        bonus = 0.0
+        for plist in l_curr.values():
+            for pl in plist:
+                bonus += _perk_sum(_parse_perks(pl.get('Перки')), 'team_aura')
+        return min(0.10, bonus)
+
+    def eff_stat(player, stat, side, opponent_player=None):
         name = player['Имя_чистое']
         base = float(player.get(stat, 50.0))
         f = fatigue.get(name, 0.0)
         ready = 1.0 if stat == 'ОР_эфф' else _ready_mult(player)
         mult = ready * _fatigue_mult(f) * team_mult[side]
 
-        # Суперзамена (перк 16)
         perks = _parse_perks(player.get('Перки'))
+        # Элитный бонус ко всем статам (перки 10, 13, 14)
+        mult *= (1.0 + _perk_sum(perks, 'all_stats'))
+        # Командная аура от лидеров с перком 13
+        mult *= (1.0 + _team_aura_bonus(side))
+
+        # Перки 12 и 25 (непредсказуемый разброс в эпизоде)
+        c_min = _perk_sum(perks, 'chaos_min')
+        c_max = _perk_sum(perks, 'chaos_max')
+        if c_min != 0.0 or c_max != 0.0:
+            mult *= (1.0 + float(np.random.uniform(c_min, c_max)))
+
+        # Скорость и игра головой от профильных перков
+        if stat == 'Скорость':
+            mult *= (1.0 + _perk_sum(perks, 'speed'))
+        elif stat == 'Верх':
+            mult *= (1.0 + _perk_sum(perks, 'header'))
+
+        # Дебафф на соперника в личной дуэли от перка 13
+        if opponent_player is not None:
+            opp_perks = _parse_perks(opponent_player.get('Перки'))
+            debuff = _perk_sum(opp_perks, 'duel_debuff')
+            if debuff > 0:
+                mult *= (1.0 - min(0.20, debuff))
+
+        # Суперзамена (перк 16)
         if name in active_subs[side] and 16 in perks:
             mult *= (1.0 + _perk_sum(perks, 'super_sub'))
 
@@ -289,7 +321,6 @@ def simulate_match(lineup_home, coach_home,
                 vals.append(eff_stat(p, 'ОР_эфф', side))
         return float(np.mean(vals)) if vals else 60.0
 
-    # Считаем базовый и реальный предматчевый ОР с учётом всех баффов и провалов
     base_or_home = float(np.mean([float(p['ОР_эфф']) for plist in lineup_home.values() for p in plist]))
     base_or_away = float(np.mean([float(p['ОР_эфф']) for plist in lineup_away.values() for p in plist]))
     eff_or_home_start = calc_lineup_eff_or(lineup_home, 'home')
@@ -307,6 +338,8 @@ def simulate_match(lineup_home, coach_home,
                 'team': side,
                 'pos': pos,
                 'played': True,
+                'started': 1 if sub_in_min == 0 else 0,
+                'subbed_in': 0 if sub_in_min == 0 else 1,
                 'sub_in': sub_in_min,
                 'sub_out': None,
                 'minutes': 0,
@@ -319,13 +352,10 @@ def simulate_match(lineup_home, coach_home,
                 'dribbles_ok': 0,
                 'tackles_ok': 0,
                 'saves': 0,
+                'goals_conceded': 0,
                 'yellow': 0,
                 'red': 0,
                 'rating': start_rating,
-                'started': 1 if sub_in_min == 0 else 0,
-                'subbed_in': 0 if sub_in_min == 0 else 1,
-                'goals_conceded': 0,
-
             }
 
     for pos, plist in lineup_home.items():
@@ -476,6 +506,30 @@ def simulate_match(lineup_home, coach_home,
                 'detail': f"{player_in['Имя_чистое']} выходит с бонусом суперзамены!"
             })
 
+    def _pick_best_bench_player(avail_bench, target_pos, side):
+        """Подбирает лучшего запасного именно под позицию target_pos с учётом всех спец. и перков."""
+        best_pl = None
+        best_score = -1.0
+
+        for _, pl in avail_bench:
+            # Считаем реальный штраф игрока на позиции target_pos (учитывает спец1, спец2, спец3 и перки 22/23/26)
+            pen = M.position_penalty(pl, target_pos)
+            base_val = float(pl.get('ОР_эфф', pl.get('ОРЭ', pl.get('ОР', 50.0))))
+            perks = _parse_perks(pl.get('Перки'))
+
+            # Небольшой приоритет игроку с перком суперзамены (16) и индивидуальным моментом славы
+            sub_bonus = 1.0 + _perk_sum(perks, 'super_sub') * 0.5
+            pm = player_mod_map.get(pl['Имя_чистое'])
+            if pm:
+                sub_bonus *= pm['mult']
+
+            score_on_pos = base_val * (1.0 - pen) * sub_bonus
+            if score_on_pos > best_score:
+                best_score = score_on_pos
+                best_pl = pl
+
+        return best_pl
+
     def try_tactical_substitution(lineup, side, minute, bench):
         if subs_made[side] >= max_substitutions or not bench:
             return
@@ -498,11 +552,9 @@ def simulate_match(lineup_home, coach_home,
         if not avail:
             return
 
-        replacement = next((pl for pos_in, pl in avail if pos_in == pos_out or pl.get('спец1') == pos_out), None)
-        if replacement is None:
-            replacement = max(avail, key=lambda x: float(x[1].get('ОР_эфф', x[1]['ОР'])))[1]
-
-        do_replacement(lineup, side, pos_out, player_out, replacement, bench, 'tactical', minute)
+        replacement = _pick_best_bench_player(avail, pos_out, side)
+        if replacement is not None:
+            do_replacement(lineup, side, pos_out, player_out, replacement, bench, 'tactical', minute)
 
     def try_injury(lineup, side, minute, bench):
         if random() > CONFIG['injury_chance']:
@@ -518,9 +570,7 @@ def simulate_match(lineup_home, coach_home,
         avail = [(pos_in, pl) for pos_in, pl in bench if pl['Имя_чистое'] not in on_pitch_names]
 
         if subs_made[side] < max_substitutions and avail:
-            replacement = next((pl for pos_in, pl in avail if pos_in == pos_out or pl.get('спец1') == pos_out), None)
-            if replacement is None:
-                replacement = max(avail, key=lambda x: float(x[1].get('ОР_эфф', x[1]['ОР'])))[1]
+            replacement = _pick_best_bench_player(avail, pos_out, side)
             do_replacement(lineup, side, pos_out, player_out, replacement, bench, 'injury', minute)
         else:
             player_stats[player_out['Имя_чистое']]['sub_out'] = minute
@@ -531,7 +581,8 @@ def simulate_match(lineup_home, coach_home,
                 'detail': f"{player_out['Имя_чистое']} получил травму, замен нет — команда в меньшинстве"
             })
 
-        # ===================================================
+
+    # ===================================================
     # ПОШАГОВАЯ СИМУЛЯЦИЯ ЭПИЗОДА (ПАС -> ЗОНА -> УДАР)
     # ===================================================
     def simulate_possession_episode(side, minute):
@@ -552,12 +603,20 @@ def simulate_match(lineup_home, coach_home,
                 return base_w * (1.8 if pm['code'] == 'glory' else 0.35)
             return base_w
 
-        # --- ШАГ 1: РОЗЫГРЫШ В ЦЕНТРЕ ПОЛЯ (ПАС) ---
-        mid_cands = pick_by_positions(l_att, ('ЦПЗ', 'ОПЗ', 'АПЗ', 'ЛПЗ', 'ППЗ'))
-        passer_pos, passer = _weighted_choice(
-            mid_cands,
-            [_involvement_weight(p, eff_stat(p, 'Пас', side)) for _, p in mid_cands]
-        )
+        # --- ШАГ 1: РОЗЫГРЫШ В ЦЕНТРЕ ПОЛЯ (ПАС ИЛИ ВВОД ВРАТАРЯ ★31) ---
+        gk_att = pick_gk(l_att)
+        gk_att_perks = _parse_perks(gk_att.get('Перки')) if gk_att is not None else []
+        gk_playmaker_chance = _perk_sum(gk_att_perks, 'gk_playmaker')
+
+        if gk_att is not None and gk_playmaker_chance > 0 and random() < gk_playmaker_chance:
+            passer_pos, passer = 'В', gk_att
+        else:
+            mid_cands = pick_by_positions(l_att, ('ЦПЗ', 'ОПЗ', 'АПЗ', 'ЛПЗ', 'ППЗ'))
+            passer_pos, passer = _weighted_choice(
+                mid_cands,
+                [_involvement_weight(p, eff_stat(p, 'Пас', side) * (1.0 + _perk_sum(_parse_perks(p.get('Перки')), 'playmaker')))
+                 for _, p in mid_cands]
+            )
 
         zone = choice(['left', 'right', 'center'])
         if zone == 'left':
@@ -572,7 +631,7 @@ def simulate_match(lineup_home, coach_home,
 
         recv_cands = [x for x in pick_by_positions(l_att, target_positions) if x[1]['Имя_чистое'] != passer['Имя_чистое']]
         if not recv_cands:
-            recv_cands = mid_cands
+            recv_cands = att_players
         recv_pos, receiver = _weighted_choice(
             recv_cands,
             [_involvement_weight(p, eff_stat(p, 'Тактика', side) + eff_stat(p, 'Скорость', side)) for _, p in recv_cands]
@@ -584,13 +643,13 @@ def simulate_match(lineup_home, coach_home,
             [eff_stat(p, 'Отбор', opp) for _, p in opp_mid_cands]
         )
 
-        pass_val = eff_stat(passer, 'Пас', side) * 0.7 + eff_stat(passer, 'Тактика', side) * 0.3
-        inter_val = eff_stat(interceptor, 'Отбор', opp) * 0.6 + eff_stat(interceptor, 'Тактика', opp) * 0.4
+        pass_val = eff_stat(passer, 'Пас', side, interceptor) * 0.7 + eff_stat(passer, 'Тактика', side, interceptor) * 0.3
+        inter_val = eff_stat(interceptor, 'Отбор', opp, passer) * 0.6 + eff_stat(interceptor, 'Тактика', opp, passer) * 0.4
 
         passer_perks = _parse_perks(passer.get('Перки'))
         inter_perks = _parse_perks(interceptor.get('Перки'))
 
-        p_pass_ok = 0.74 + 0.22 * (_sigmoid((pass_val - inter_val) / 45.0) - 0.5) * 2.0
+        p_pass_ok = 0.74 + 0.20 * (_sigmoid((pass_val - inter_val) / 45.0) - 0.5) * 2.0
         p_pass_ok *= (1.0 + _perk_sum(passer_perks, 'pass_'))
         p_pass_ok *= (1.0 - min(0.30, _perk_sum(inter_perks, 'intercept')))
         if env_code == 'wind':
@@ -632,16 +691,16 @@ def simulate_match(lineup_home, coach_home,
             assister = passer if passer['Имя_чистое'] != shooter['Имя_чистое'] else None
         else:
             att_duel = (
-                eff_stat(receiver, 'Скорость', side) * 0.55 +
-                eff_stat(receiver, 'Тактика', side) * 0.25 +
-                eff_stat(receiver, 'Пас', side) * 0.20
+                eff_stat(receiver, 'Скорость', side, defender) * 0.55 +
+                eff_stat(receiver, 'Тактика', side, defender) * 0.25 +
+                eff_stat(receiver, 'Пас', side, defender) * 0.20
             )
             def_duel = (
-                eff_stat(defender, 'Отбор', opp) * 0.65 +
-                eff_stat(defender, 'Тактика', opp) * 0.35
+                eff_stat(defender, 'Отбор', opp, receiver) * 0.65 +
+                eff_stat(defender, 'Тактика', opp, receiver) * 0.35
             )
 
-            p_beat_def = 0.50 + 0.32 * (_sigmoid((att_duel - def_duel) / 40.0) - 0.5) * 2.0
+            p_beat_def = 0.50 + 0.30 * (_sigmoid((att_duel - def_duel) / 40.0) - 0.5) * 2.0
             p_beat_def *= (1.0 + _perk_sum(recv_perks, 'dribble'))
             p_beat_def *= (1.0 - min(0.35, _perk_sum(def_perks, 'tackle')))
             if env_code == 'rain':
@@ -652,7 +711,9 @@ def simulate_match(lineup_home, coach_home,
                 player_stats[defender['Имя_чистое']]['tackles_ok'] += 1
                 player_stats[defender['Имя_чистое']]['rating'] += 0.16
 
-                if random() < 0.28:
+                # Перк 6 повышает шанс заработать фол при борьбе корпусом
+                foul_prob = 0.28 + _perk_sum(recv_perks, 'foul_draw')
+                if random() < foul_prob:
                     stats[opp]['fouls'] += 1
                     ref_card_mult = 2.0 if env_code == 'strict_ref' else (0.3 if env_code == 'soft_ref' else 1.0)
                     ref_pen_mult = 1.5 if env_code == 'strict_ref' else 1.0
@@ -663,7 +724,27 @@ def simulate_match(lineup_home, coach_home,
                     elif random() < CONFIG['red_from_foul'] * ref_card_mult:
                         give_card(l_def, opp, defender, minute, force_red=True)
 
-                    pen_chance = (CONFIG['penalty_from_foul'] + _perk_sum(recv_perks, 'penalty_earn')) * ref_pen_mult
+                    # Перк 11: повышенный шанс нанести травму сопернику в жёстком стыке
+                    inj_inflict = _perk_sum(def_perks, 'injury_inflict')
+                    if inj_inflict > 0 and random() < inj_inflict:
+                        stats[side]['injuries'] += 1
+                        on_pitch_att = {p['Имя_чистое'] for _, p in get_all_on_pitch(l_att, include_gk=True)}
+                        avail_att = [(pi, pl) for pi, pl in (bench_home if side == 'home' else bench_away) if pl['Имя_чистое'] not in on_pitch_att]
+                        if subs_made[side] < max_substitutions and avail_att:
+                            rep = _pick_best_bench_player(avail_att, recv_pos, side)
+                            do_replacement(l_att, side, recv_pos, receiver, rep, bench_home if side == 'home' else bench_away, 'injury', minute)
+                        else:
+                            player_stats[receiver['Имя_чистое']]['sub_out'] = minute
+                            remove_player_from_pitch(l_att, receiver['Имя_чистое'])
+                            events.append({
+                                'minute': minute, 'type': 'injury_no_sub', 'team': side,
+                                'player': receiver['Имя_чистое'],
+                                'detail': f"{receiver['Имя_чистое']} травмирован после жёсткого стыка ({defender['Имя_чистое']})"
+                            })
+                        return
+
+                    # Пенальти (перк 29 у вратаря работает здесь)
+                    pen_chance = (CONFIG['penalty_from_foul'] + _perk_sum(recv_perks, 'penalty_earn') + _perk_sum(recv_perks, 'foul_draw') * 0.25) * ref_pen_mult
                     if random() < pen_chance:
                         stats[side]['penalties'] += 1
                         gk = pick_gk(l_def)
@@ -675,7 +756,7 @@ def simulate_match(lineup_home, coach_home,
                         p_pen = CONFIG['penalty_goal_base']
                         if gk is not None:
                             gk_perks = _parse_perks(gk.get('Перки'))
-                            p_pen *= (1.0 - min(0.30, _perk_sum(gk_perks, 'save')))
+                            p_pen *= (1.0 - min(0.45, _perk_sum(gk_perks, 'set_piece_save')))
                         stats[side]['shots'] += 1
                         xg_acc[side] += 0.78
                         if random() < p_pen:
@@ -687,9 +768,6 @@ def simulate_match(lineup_home, coach_home,
                             player_stats[pen_taker['Имя_чистое']]['on_target'] += 1
                             player_stats[pen_taker['Имя_чистое']]['rating'] += 0.75
                             apply_conceded_goal_rating(l_def, gk)
-                            if gk is not None:
-                                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
-
                             events.append({
                                 'minute': minute, 'type': 'goal', 'team': side,
                                 'scorer': pen_taker['Имя_чистое'], 'assister': None,
@@ -706,6 +784,7 @@ def simulate_match(lineup_home, coach_home,
                                 'player': pen_taker['Имя_чистое'],
                                 'detail': f"{pen_taker['Имя_чистое']} не забил пенальти"
                             })
+                    # Штрафной удар (перк 29 у вратаря работает и здесь)
                     elif random() < 0.16:
                         stats[side]['free_kicks'] += 1
                         fk_cands = get_all_on_pitch(l_att, include_gk=False)
@@ -713,7 +792,10 @@ def simulate_match(lineup_home, coach_home,
                         gk = pick_gk(l_def)
                         sh_val = eff_stat(fk_taker, 'Удар', side)
                         gk_val = eff_stat(gk, 'ОР_эфф', opp) if gk is not None else 50.0
-                        p_fk = CONFIG['fk_goal_base'] + 0.07 * _sigmoid((sh_val - gk_val) / 20.0)
+                        p_fk = CONFIG['fk_goal_base'] + 0.07 * _sigmoid((sh_val - gk_val) / 25.0)
+                        if gk is not None:
+                            gk_perks = _parse_perks(gk.get('Перки'))
+                            p_fk *= (1.0 - min(0.45, _perk_sum(gk_perks, 'set_piece_save')))
                         stats[side]['shots'] += 1
                         xg_acc[side] += p_fk
                         if random() < p_fk:
@@ -725,10 +807,6 @@ def simulate_match(lineup_home, coach_home,
                             player_stats[fk_taker['Имя_чистое']]['on_target'] += 1
                             player_stats[fk_taker['Имя_чистое']]['rating'] += 0.95
                             apply_conceded_goal_rating(l_def, gk)
-
-                            if gk is not None:
-                                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
-
                             events.append({
                                 'minute': minute, 'type': 'goal', 'team': side,
                                 'scorer': fk_taker['Имя_чистое'], 'assister': None,
@@ -736,25 +814,54 @@ def simulate_match(lineup_home, coach_home,
                             })
                 return
 
+
+
             # Защитник обыгран!
             player_stats[receiver['Имя_чистое']]['dribbles_ok'] += 1
             player_stats[receiver['Имя_чистое']]['rating'] += 0.08
 
-            if zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ'):
+            # Перк 28: Офсайдная ловушка защитников при прорыве
+            offside_prob = _perk_sum(def_perks, 'offside_trap')
+            if offside_prob > 0 and random() < offside_prob:
+                player_stats[defender['Имя_чистое']]['rating'] += 0.12
+                if random() < 0.25:
+                    events.append({
+                        'minute': minute, 'type': 'interception', 'team': opp,
+                        'detail': f"Офсайдная ловушка ({defender['Имя_чистое']}) сорвала атаку"
+                    })
+                return
+
+            # Перк 30: Вратарь-чистильщик выбегает из ворот при прорыве 1-на-1
+            gk_check = pick_gk(l_def)
+            if gk_check is not None:
+                gk_sweep_prob = _perk_sum(_parse_perks(gk_check.get('Перки')), 'sweeper_gk')
+                if gk_sweep_prob > 0 and random() < gk_sweep_prob:
+                    player_stats[gk_check['Имя_чистое']]['saves'] += 1
+                    player_stats[gk_check['Имя_чистое']]['rating'] += 0.18
+                    if random() < 0.35:
+                        events.append({
+                            'minute': minute, 'type': 'save', 'team': opp,
+                            'detail': f"{gk_check['Имя_чистое']} выбежал из ворот и перехватил мяч 1-на-1"
+                        })
+                    return
+
+            # Навес с фланга (игра головой и перк 6) vs низовой розыгрыш через центр
+            is_header_attack = (zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ'))
+            if is_header_attack:
                 box_cands = pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ', 'ЦПЗ'))
                 box_weights = []
                 for _, p in box_cands:
                     p_perks = _parse_perks(p.get('Перки'))
-                    w = eff_stat(p, 'Тактика', side) + eff_stat(p, 'Удар', side)
-                    w *= (1.0 + _perk_sum(p_perks, 'poacher'))
+                    w = eff_stat(p, 'Верх', side) * 1.2 + eff_stat(p, 'Тактика', side) * 0.8
+                    w *= (1.0 + _perk_sum(p_perks, 'header') * 1.5 + _perk_sum(p_perks, 'poacher') * 0.5)
                     w = _involvement_weight(p, w)
                     if p['Имя_чистое'] == receiver['Имя_чистое']:
-                        w *= 0.4
+                        w *= 0.3
                     box_weights.append(w)
                 _, shooter = _weighted_choice(box_cands, box_weights)
                 assister = receiver if shooter['Имя_чистое'] != receiver['Имя_чистое'] else passer
             else:
-                if random() < 0.35:
+                if random() < 0.40:
                     box_cands = [x for x in pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ')) if x[1]['Имя_чистое'] != receiver['Имя_чистое']]
                     if box_cands:
                         box_weights = [
@@ -770,19 +877,25 @@ def simulate_match(lineup_home, coach_home,
                     shooter = receiver
                     assister = passer
 
-
-         # --- ШАГ 3: УДАР ПО ВОРОТАМ ---
+        # --- ШАГ 3: УДАР ПО ВОРОТАМ ---
         gk = pick_gk(l_def)
         sh_perks = _parse_perks(shooter.get('Перки'))
         gk_perks = _parse_perks(gk.get('Перки')) if gk is not None else []
 
-        shot_stat = eff_stat(shooter, 'Удар', side)
-        shot_stat *= (1.0 + _perk_sum(sh_perks, 'shot'))
-        if is_long_shot:
-            shot_stat *= (0.85 + _perk_sum(sh_perks, 'range') * 0.4)
+        # Если навес с фланга — бьём головой через стат "Верх" против "Верх" защитника
+        if not is_long_shot and (zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ')):
+            shot_stat = eff_stat(shooter, 'Верх', side, defender) * 0.75 + eff_stat(shooter, 'Удар', side, defender) * 0.25
+            def_pressure = eff_stat(defender, 'Верх', opp, shooter)
+            is_header_goal = True
+        else:
+            shot_stat = eff_stat(shooter, 'Удар', side, defender)
+            shot_stat *= (1.0 + _perk_sum(sh_perks, 'shot'))
+            if is_long_shot:
+                shot_stat *= (0.85 + _perk_sum(sh_perks, 'range') * 0.4)
+            def_pressure = eff_stat(defender, 'Отбор', opp, shooter)
+            is_header_goal = False
 
-        gk_stat = eff_stat(gk, 'ОР_эфф', opp) if gk is not None else 50.0
-        def_pressure = eff_stat(defender, 'Отбор', opp)
+        gk_stat = eff_stat(gk, 'ОР_эфф', opp, shooter) if gk is not None else 50.0
 
         stats[side]['shots'] += 1
         player_stats[shooter['Имя_чистое']]['shots'] += 1
@@ -815,9 +928,6 @@ def simulate_match(lineup_home, coach_home,
                     player_stats[air_att['Имя_чистое']]['on_target'] += 1
                     player_stats[air_att['Имя_чистое']]['rating'] += 0.95
                     apply_conceded_goal_rating(l_def, gk)
-                    if gk is not None:
-                        player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
-
                     events.append({
                         'minute': minute, 'type': 'goal', 'team': side,
                         'scorer': air_att['Имя_чистое'], 'assister': None,
@@ -836,28 +946,24 @@ def simulate_match(lineup_home, coach_home,
         player_stats[shooter['Имя_чистое']]['on_target'] += 1
         player_stats[shooter['Имя_чистое']]['rating'] += 0.06
 
-        p_goal = 0.16 + 0.18 * (_sigmoid((shot_stat - gk_stat) / 30.0) - 0.5) * 2.0
+        p_goal = 0.16 + 0.18 * (_sigmoid((shot_stat - gk_stat) / 45.0) - 0.5) * 2.0
         p_goal *= (1.0 + _perk_sum(sh_perks, 'goal'))
         if assister is not None:
             ass_perks = _parse_perks(assister.get('Перки'))
             p_goal *= (1.0 + _perk_sum(ass_perks, 'assist') * 0.4)
-        if gk is not None:
-            gk_save_bonus = _perk_sum(gk_perks, 'save') + (0.28 if tmod_code[opp] == 'gk_god' else 0.0)
-            p_goal *= (1.0 - min(0.58, gk_save_bonus))
+        if gk is not None and tmod_code[opp] == 'gk_god':
+            p_goal *= 0.72
         if tmod_code[opp] == 'bus':
             p_goal *= 0.68
         if is_long_shot:
             p_goal *= (0.85 if env_code == 'wind' else 0.65)
 
-        # Если команда уже громит соперника (+3 и более голов) без супер-баффов,
-        # она сбавляет обороты, а соперник закрывается у своих ворот
         goal_lead = score[side] - score[opp]
         has_crush_buff = (tmod_code[side] == 'legendary' or tmod_code[opp] in ('anti_mot', 'leaky_def'))
         if goal_lead >= 3 and not has_crush_buff:
             p_goal *= 0.45
 
         p_goal = float(np.clip(p_goal, 0.03, 0.48))
-
         xg_acc[side] += p_goal
 
         if random() < p_goal:
@@ -868,7 +974,6 @@ def simulate_match(lineup_home, coach_home,
                 player_stats[assister_name]['assists'] += 1
                 player_stats[assister_name]['rating'] += 0.85
 
-            # Предголевой пас (если атаку начал полузащитник, а ассистировал вингер/форвард)
             if passer['Имя_чистое'] not in (shooter['Имя_чистое'], assister_name):
                 player_stats[passer['Имя_чистое']]['rating'] += 0.25
 
@@ -876,11 +981,13 @@ def simulate_match(lineup_home, coach_home,
             player_stats[shooter['Имя_чистое']]['rating'] += 0.95
             apply_conceded_goal_rating(l_def, gk, beaten_defender=None if is_long_shot else defender)
 
-            if gk is not None:
-                player_stats[gk['Имя_чистое']]['rating'] -= 0.5
-                player_stats[gk['Имя_чистое']]['goals_conceded'] += 1
+            if is_long_shot:
+                detail_txt = 'дальним ударом'
+            elif is_header_goal:
+                detail_txt = 'головой после навеса'
+            else:
+                detail_txt = 'гол' if assister_name else 'индивидуальный проход'
 
-            detail_txt = 'дальним ударом' if is_long_shot else ('гол' if assister_name else 'индивидуальный проход')
             events.append({
                 'minute': minute, 'type': 'goal', 'team': side,
                 'scorer': shooter['Имя_чистое'], 'assister': assister_name,
@@ -895,6 +1002,33 @@ def simulate_match(lineup_home, coach_home,
                 'shooter': shooter['Имя_чистое'],
                 'detail': f"{shooter['Имя_чистое']} бьёт в створ — сэйв ({gk['Имя_чистое'] if gk is not None else 'вратарь'})"
             })
+
+            # Перк 20: Король добиваний после сэйва вратаря!
+            rebound_cands = [
+                p for _, p in get_all_on_pitch(l_att, include_gk=False)
+                if _perk_sum(_parse_perks(p.get('Перки')), 'rebound') > 0
+            ]
+            if rebound_cands:
+                reb_player = choice(rebound_cands)
+                reb_prob = _perk_sum(_parse_perks(reb_player.get('Перки')), 'rebound')
+                if random() < reb_prob:
+                    stats[side]['shots'] += 1
+                    stats[side]['on_target'] += 1
+                    player_stats[reb_player['Имя_чистое']]['shots'] += 1
+                    player_stats[reb_player['Имя_чистое']]['on_target'] += 1
+                    xg_acc[side] += 0.45
+                    if random() < 0.55:
+                        score[side] += 1
+                        player_stats[reb_player['Имя_чистое']]['goals'] += 1
+                        player_stats[reb_player['Имя_чистое']]['rating'] += 0.95
+                        apply_conceded_goal_rating(l_def, gk)
+                        events.append({
+                            'minute': minute, 'type': 'goal', 'team': side,
+                            'scorer': reb_player['Имя_чистое'], 'assister': None,
+                            'detail': 'на добивании после сэйва вратаря'
+                        })
+
+
 
     # ===================================================
     # ОСНОВНОЙ ЦИКЛ МАТЧА ПО БЛОКАМ
@@ -1058,7 +1192,7 @@ def simulate_penalty_shootout(lineup_home, coach_home,
         tactics = float(shooter['Тактика']) * _ready_mult(shooter)
         if gk is not None:
             g = float(gk['ОР_эфф']) * _ready_mult(gk)
-            save_bonus = _perk_sum(_parse_perks(gk.get('Перки')), 'save')
+            save_bonus = _perk_sum(_parse_perks(gk.get('Перки')), 'set_piece_save')
         else:
             g = 50.0
             save_bonus = 0.0
