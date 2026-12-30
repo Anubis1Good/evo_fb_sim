@@ -536,7 +536,7 @@ with colR2:
         num_placeholder.metric('Выпавшее число', '...', delta='обновление...', delta_color='off')
         time.sleep(0.08)
 
-        final_val = int(np.random.randint(-20, 21))
+        final_val = int(np.random.randint(-30, 21))
         st.session_state.scout_rand_val = final_val
         st.session_state.scout_roll_num += 1
 

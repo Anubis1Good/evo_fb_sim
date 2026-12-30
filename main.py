@@ -65,7 +65,8 @@ def load_data(path=path_df, sheet='Игроки'):
 def roll_readiness(row):
     delta = int(np.random.randint(-READINESS_MAX, READINESS_MAX + 1))
     state = int(row.get('Состояние', 0) or 0)
-    return int(np.clip(delta + state, -READINESS_MAX, READINESS_MAX))
+    return delta + state
+
 
 def recalc_readiness(frame: pd.DataFrame) -> pd.DataFrame:
     frame = frame.copy()
@@ -263,6 +264,9 @@ def pick_best_schema(players: pd.DataFrame, schemas: dict):
         if total > best_total:
             best_total = total
             best_name = name
+    if best_name is None:
+        return None, {}
+    return best_name, {best_name: best_total}
 
 
 
@@ -580,26 +584,17 @@ def pick_bench(players: pd.DataFrame, schema_vec, used_idx, max_bench=11):
         for _, p in ph_sorted.iterrows():
             bench.append((_native_pos(p), p))
 
-    coach_df = players[players['позиция'] == 'Т']
-    coach = coach_df.sort_values('ОР', ascending=False).iloc[0] if len(coach_df) else None
+    coach_df = players[players['позиция'] == 'Т'].copy()
+    if len(coach_df):
+        c_ready = pd.to_numeric(coach_df.get('Готовность', 0), errors='coerce').fillna(0.0)
+        coach_df['ОР_эфф'] = coach_df['ОР'].astype(float) * (1.0 + c_ready / 100.0)
+        coach = coach_df.sort_values('ОР_эфф', ascending=False).iloc[0]
+    else:
+        coach = None
+
 
     return bench, coach
 
-
-
-# =========================================================
-# 8. АВТО-ПОДБОР СХЕМЫ
-# =========================================================
-def pick_best_schema(players: pd.DataFrame, schemas: dict):
-    results = {}
-    for name, vec in schemas.items():
-        _, total, _ = pick_lineup(players, vec)
-        results[name] = total
-    if not results:
-        return None, {}
-    best_val = max(results.values())
-    tops = [k for k, v in results.items() if abs(v - best_val) < 1e-9]
-    return choice(tops), results
 
 # =========================================================
 # 9. УТИЛИТЫ
@@ -632,7 +627,9 @@ def _dominant_idx(player):
 def coach_profile(coach):
     if coach is None:
         return None
-    return {s: F_MAX * (float(coach[s]) / 100.0) for s in STATS}
+    ready_mult = 1.0 + float(coach.get('Готовность', 0) or 0) / 100.0
+    ready_mult = max(0.2, ready_mult)  # защита от ухода в минус при экстремально низкой форме
+    return {s: F_MAX * (float(coach[s]) / 100.0) * ready_mult for s in STATS}
 
 def apply_coach(player, prof):
     base = {s: float(player[s]) for s in STATS}
@@ -643,17 +640,19 @@ def apply_coach(player, prof):
     return {s: base[s] * (1.0 + boost) for i, s in enumerate(STATS)}
 
 def apply_coach_to_team(team: pd.DataFrame, coach) -> pd.DataFrame:
-    prof = coach_profile(coach)
-    if prof is None:
-        return team.copy()
-
     out = team.copy()
-
     for s in STATS:
         out[f'{s}_база'] = out[s].astype(float)
     for s in STATS:
         out[s] = out[s].astype(float)
     out['ОР'] = out['ОР'].astype(float)
+
+    ready = out['Готовность'].astype(float) / 100.0
+    out['ОР_эфф'] = out['ОР'].astype(float) * (1.0 + ready)
+
+    prof = coach_profile(coach)
+    if prof is None:
+        return out
 
     field_mask = out['позиция'] != 'Т'
     field = out.loc[field_mask, STATS]
@@ -669,10 +668,8 @@ def apply_coach_to_team(team: pd.DataFrame, coach) -> pd.DataFrame:
     out.loc[field_mask, STATS] = eff
     out['Тренер_буст'] = 0.0
     out.loc[field_mask, 'Тренер_буст'] = boost
-
-    ready = out['Готовность'].astype(float) / 100.0
-    out['ОР_эфф'] = out['ОР'].astype(float)
     out.loc[field_mask, 'ОР_эфф'] = eff.mean(axis=1) * (1.0 + ready[field_mask])
 
     return out
+
 

@@ -260,9 +260,10 @@ def coach_line(coach, prof=None):
         return None
     name = coach['Имя_чистое']
     rating = float(coach['ОР'])
-    ready = int(coach['Готовность'])
+    ready = int(coach.get('Готовность', 0))
+    eff_rating = float(coach.get('ОР_эфф', rating * (1.0 + ready / 100.0)))
     perk = M.perk_display(coach['Перки'])
-    s = f"**Тренер:** {name} — ОР {rating:.1f} ({ready:+d})"
+    s = f"**Тренер:** {name} — ОР {rating:.1f} → **{eff_rating:.1f}** ({ready:+d})"
     if perk:
         s += f" {perk}"
     if prof is not None:
@@ -271,6 +272,7 @@ def coach_line(coach, prof=None):
         if best:
             s += f"\n\n**Сильные стороны:** {best}"
     return s
+
 
 # =========================================================
 # UI
@@ -543,7 +545,6 @@ if res_home and res_away:
             df_pstats = pd.DataFrame(p_rows).sort_values(
                 by=['Команда', 'КПД'], ascending=[True, False]
             )
-            st.dataframe(df_pstats, hide_index=True, use_container_width=True)
             colCopy1, colCopy2, _ = st.columns([1.8, 1.8, 3])
             with colCopy1:
                 if st.button('📋 Скопировать без шапки (для Excel)'):
@@ -560,7 +561,7 @@ if res_home and res_away:
                     except Exception as err:
                         st.error(f'Не удалось скопировать: {err}')
 
-
+            st.dataframe(df_pstats, hide_index=True, use_container_width=True)
 
         # ---- ЗАМЕНЫ ----
         subs = [e for e in result['events']
@@ -728,9 +729,10 @@ if res_home and res_away:
             hide_index=True, use_container_width=True,
             height=BENCH_HEIGHT
         )
-        cl = coach_line(res_home['coach'])
+        cl = coach_line(res_home['coach'], M.coach_profile(res_home['coach']))
         if cl:
             st.markdown(cl)
+
 
     with c2:
         st.markdown(
@@ -748,9 +750,10 @@ if res_home and res_away:
             hide_index=True, use_container_width=True,
             height=BENCH_HEIGHT
         )
-        cl = coach_line(res_away['coach'])
+        cl = coach_line(res_away['coach'], M.coach_profile(res_away['coach']))
         if cl:
             st.markdown(cl)
+
 
 else:
     st.warning('В одной из команд нет игроков.')

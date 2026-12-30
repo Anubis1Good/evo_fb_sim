@@ -388,6 +388,12 @@ def simulate_match(lineup_home, coach_home,
             elif stat in ('Скорость', 'Удар'):
                 mult *= 0.92  # Медленный розыгрыш, меньше резкости в завершении
 
+        # Если в воротах вынужденно стоит полевой игрок — режем его вратарский рейтинг на 40%
+        if stat == 'ОР_эфф' and player.get('позиция') != 'В':
+            l_curr = lineup_home if side == 'home' else lineup_away
+            if any(g['Имя_чистое'] == name for g in l_curr.get('В', [])):
+                mult *= 0.60
+
         return base * mult
 
     def calc_lineup_eff_or(lineup, side):
@@ -506,18 +512,126 @@ def simulate_match(lineup_home, coach_home,
     # ===================================================
     # КАРТОЧКИ, ЗАМЕНЫ, ТРАВМЫ
     # ===================================================
+    def _handle_gk_red_card(lineup, side, minute):
+        """Обрабатывает удаление вратаря: либо выход запасного ГК вместо полевого, либо полевой в рамку."""
+        bench = bench_home if side == 'home' else bench_away
+        on_pitch_names = {p['Имя_чистое'] for _, p in get_all_on_pitch(lineup, include_gk=True)}
+        avail_gks = [pl for _, pl in bench if pl.get('позиция') == 'В' and pl['Имя_чистое'] not in on_pitch_names]
+        field_players = get_all_on_pitch(lineup, include_gk=False)
+
+        if subs_made[side] < max_substitutions and avail_gks and field_players:
+            # Жертвуем полевым игроком (самым уставшим/слабым), чтобы выпустить резервного вратаря
+            sac_pos, sac_pl = min(
+                field_players,
+                key=lambda x: eff_stat(x[1], 'ОР_эфф', side) - fatigue.get(x[1]['Имя_чистое'], 0.0) * 0.5
+            )
+            sub_gk = avail_gks[0]
+
+            # Убираем полевого игрока
+            player_stats[sac_pl['Имя_чистое']]['sub_out'] = minute
+            remove_player_from_pitch(lineup, sac_pl['Имя_чистое'])
+
+            # Выпускаем запасного вратаря
+            lineup['В'] = [sub_gk]
+            subs_made[side] += 1
+            stats[side]['subs'] += 1
+            active_subs[side].add(sub_gk['Имя_чистое'])
+            init_player_stat(side, 'В', sub_gk, sub_in_min=minute)
+
+            events.append({
+                'minute': minute, 'type': 'sub', 'team': side,
+                'detail': f"Вынужденная замена после КК вратаря: {sub_gk['Имя_чистое']} (В) вышел вместо {sac_pl['Имя_чистое']}"
+            })
+        elif field_players:
+            # Замен нет — в ворота вынужденно встаёт полевой игрок
+            _, field_gk = max(field_players, key=lambda x: eff_stat(x[1], 'ОР_эфф', side))
+            remove_player_from_pitch(lineup, field_gk['Имя_чистое'])
+            lineup['В'] = [field_gk]
+            player_stats[field_gk['Имя_чистое']]['pos'] = 'В (полевой)'
+            events.append({
+                'minute': minute, 'type': 'sub', 'team': side,
+                'detail': f"Замен нет! Полевой игрок {field_gk['Имя_чистое']} вынужденно встал в ворота"
+            })
+
+    def _rebalance_defense_after_red(lineup, side, minute):
+        """Если после удаления осталось меньше 3 защитников — меняет форварда/хавбека на защитника со скамейки."""
+        def_on_pitch = get_all_on_pitch(lineup, include_gk=False)
+        cur_defs = [x for x in def_on_pitch if x[0] in ('ЦЗ', 'ЛЗ', 'ПЗ')]
+        if len(cur_defs) >= 3:
+            return
+
+        bench = bench_home if side == 'home' else bench_away
+        if subs_made[side] >= max_substitutions or not bench:
+            return
+
+        on_pitch_names = {p['Имя_чистое'] for _, p in get_all_on_pitch(lineup, include_gk=True)}
+        avail_defs = [(pos_in, pl) for pos_in, pl in bench if pl.get('позиция') == 'З' and pl['Имя_чистое'] not in on_pitch_names]
+        if not avail_defs:
+            return
+
+        # Определяем, кого лучше убрать: сначала лишнего форварда (если их >= 2), иначе самого уставшего полузащитника
+        att_cands = [x for x in def_on_pitch if x[0] in ('ЦН', 'ОФ')]
+        mid_cands = [x for x in def_on_pitch if x[0] in ('АПЗ', 'ЛПЗ', 'ППЗ', 'ЦПЗ', 'ОПЗ')]
+
+        if len(att_cands) >= 2:
+            sac_pool = att_cands
+        elif mid_cands:
+            sac_pool = mid_cands
+        elif att_cands:
+            sac_pool = att_cands
+        else:
+            return
+
+        # Убираем самого уставшего (или с меньшим рейтингом) игрока из выбранной группы
+        sac_pos, sac_pl = min(
+            sac_pool,
+            key=lambda x: eff_stat(x[1], 'ОР_эфф', side) - fatigue.get(x[1]['Имя_чистое'], 0.0) * 0.5
+        )
+
+        # Определяем целевую позицию для нового защитника (если меньше 2 ЦЗ — ищем ЦЗ, иначе крайнего)
+        n_cz = len(lineup.get('ЦЗ', []))
+        target_def_pos = 'ЦЗ' if n_cz < 2 else ('ЛЗ' if len(lineup.get('ЛЗ', [])) == 0 else 'ПЗ')
+        sub_def = _pick_best_bench_player(avail_defs, target_def_pos, side)
+        if sub_def is None:
+            return
+
+        # Убираем форварда/хавбека с поля
+        player_stats[sac_pl['Имя_чистое']]['sub_out'] = minute
+        remove_player_from_pitch(lineup, sac_pl['Имя_чистое'])
+
+        # Ставим защитника в линию обороны
+        lineup.setdefault(target_def_pos, []).append(sub_def)
+        subs_made[side] += 1
+        stats[side]['subs'] += 1
+        active_subs[side].add(sub_def['Имя_чистое'])
+        init_player_stat(side, target_def_pos, sub_def, sub_in_min=minute)
+
+        events.append({
+            'minute': minute, 'type': 'sub', 'team': side,
+            'detail': f"Тактическая перестройка после КК: {sub_def['Имя_чистое']} ({target_def_pos}) вышел вместо {sac_pl['Имя_чистое']} ({sac_pos})"
+        })
+        # Пересчитываем тактический стиль команды под обновлённый состав в меньшинстве
+        new_st, _ = _detect_tactic_style(lineup)
+        tactic_style[side] = new_st
+
     def give_card(lineup, side, player, minute, force_red=False):
         name = player['Имя_чистое']
+        is_gk = (player.get('позиция') == 'В')
+
         if force_red:
             stats[side]['red'] += 1
             player_stats[name]['red'] += 1
-            player_stats[name]['rating'] -= 1.5
+            player_stats[name]['rating'] -= 2.0
             player_stats[name]['sub_out'] = minute
             remove_player_from_pitch(lineup, name)
             events.append({
                 'minute': minute, 'type': 'red', 'team': side,
                 'player': name, 'detail': f"Прямая КК — {name}"
             })
+            if is_gk:
+                _handle_gk_red_card(lineup, side, minute)
+            else:
+                _rebalance_defense_after_red(lineup, side, minute)
             return
 
         yellow_cards[name] = yellow_cards.get(name, 0) + 1
@@ -528,18 +642,22 @@ def simulate_match(lineup_home, coach_home,
         if yellow_cards[name] >= 2:
             stats[side]['red'] += 1
             player_stats[name]['red'] += 1
-            player_stats[name]['rating'] -= 1.2
+            player_stats[name]['rating'] -= 1.7
             player_stats[name]['sub_out'] = minute
             remove_player_from_pitch(lineup, name)
             events.append({
                 'minute': minute, 'type': 'red', 'team': side,
                 'player': name, 'detail': f"Вторая ЖК и удаление — {name}"
             })
+            if is_gk:
+                _handle_gk_red_card(lineup, side, minute)
         else:
             events.append({
                 'minute': minute, 'type': 'yellow', 'team': side,
                 'player': name, 'detail': f"ЖК — {name}"
             })
+
+
 
     def do_replacement(lineup, side, pos_out, player_out, player_in, bench, reason, minute):
         new_list = []
@@ -635,16 +753,45 @@ def simulate_match(lineup_home, coach_home,
     def try_injury(lineup, side, minute, bench):
         if random() > CONFIG['injury_chance']:
             return
-        field = get_all_on_pitch(lineup, include_gk=False)
-        if not field:
-            return
-        weights = [1.0 + fatigue.get(p['Имя_чистое'], 0.0) / 50.0 for _, p in field]
-        pos_out, player_out = _weighted_choice(field, weights)
-        stats[side]['injuries'] += 1
 
+        # В 95% случаев травму получает полевой игрок, в 5% — вратарь в стыке
+        gk = pick_gk(lineup)
+        if gk is not None and random() < 0.05:
+            pos_out, player_out = 'В', gk
+        else:
+            field = get_all_on_pitch(lineup, include_gk=False)
+            if not field:
+                return
+            weights = [1.0 + fatigue.get(p['Имя_чистое'], 0.0) / 50.0 for _, p in field]
+            pos_out, player_out = _weighted_choice(field, weights)
+
+        stats[side]['injuries'] += 1
         on_pitch_names = {p['Имя_чистое'] for _, p in get_all_on_pitch(lineup, include_gk=True)}
         avail = [(pos_in, pl) for pos_in, pl in bench if pl['Имя_чистое'] not in on_pitch_names]
 
+        # Особая обработка травмы вратаря
+        if pos_out == 'В':
+            avail_gks = [pl for _, pl in avail if pl.get('позиция') == 'В']
+            if subs_made[side] < max_substitutions and avail_gks:
+                do_replacement(lineup, side, 'В', player_out, avail_gks[0], bench, 'injury', minute)
+            else:
+                # Замен или запасного вратаря нет — в ворота встаёт полевой игрок (команда в меньшинстве)
+                player_stats[player_out['Имя_чистое']]['sub_out'] = minute
+                remove_player_from_pitch(lineup, player_out['Имя_чистое'])
+                field_left = get_all_on_pitch(lineup, include_gk=False)
+                if field_left:
+                    _, field_gk = max(field_left, key=lambda x: eff_stat(x[1], 'ОР_эфф', side))
+                    remove_player_from_pitch(lineup, field_gk['Имя_чистое'])
+                    lineup['В'] = [field_gk]
+                    player_stats[field_gk['Имя_чистое']]['pos'] = 'В (полевой)'
+                    events.append({
+                        'minute': minute, 'type': 'injury_no_sub', 'team': side,
+                        'player': player_out['Имя_чистое'],
+                        'detail': f"{player_out['Имя_чистое']} (В) травмирован! Запасного вратаря/замен нет — в рамку встал {field_gk['Имя_чистое']}"
+                    })
+            return
+
+        # Стандартная обработка травмы полевого игрока
         if subs_made[side] < max_substitutions and avail:
             replacement = _pick_best_bench_player(avail, pos_out, side)
             do_replacement(lineup, side, pos_out, player_out, replacement, bench, 'injury', minute)
@@ -656,6 +803,7 @@ def simulate_match(lineup_home, coach_home,
                 'player': player_out['Имя_чистое'],
                 'detail': f"{player_out['Имя_чистое']} получил травму, замен нет — команда в меньшинстве"
             })
+
 
 
     # ===================================================
@@ -680,20 +828,30 @@ def simulate_match(lineup_home, coach_home,
                 return base_w * (1.8 if pm['code'] == 'glory' else 0.35)
             return base_w
 
-        # --- ШАГ 1: РОЗЫГРЫШ В ЦЕНТРЕ ПОЛЯ (ПАС ИЛИ ВВОД ВРАТАРЯ ★31) ---
+        # --- ШАГ 1: РОЗЫГРЫШ В ЦЕНТРЕ ПОЛЯ (ВВОД ВРАТАРЯ ИЛИ ПАС ПОЛЕВОГО) ---
         gk_att = pick_gk(l_att)
         gk_att_perks = _parse_perks(gk_att.get('Перки')) if gk_att is not None else []
-        gk_playmaker_chance = _perk_sum(gk_att_perks, 'gk_playmaker')
+        # Базовый шанс 3.5% для любого вратаря начать атаку пасом от ворот (+18% для перка ★31)
+        gk_pass_chance = 0.035 + _perk_sum(gk_att_perks, 'gk_playmaker')
 
-        if gk_att is not None and gk_playmaker_chance > 0 and random() < gk_playmaker_chance:
+        if gk_att is not None and random() < gk_pass_chance:
             passer_pos, passer = 'В', gk_att
         else:
-            mid_cands = pick_by_positions(l_att, ('ЦПЗ', 'ОПЗ', 'АПЗ', 'ЛПЗ', 'ППЗ'))
-            passer_pos, passer = _weighted_choice(
-                mid_cands,
-                [_involvement_weight(p, eff_stat(p, 'Пас', side) * (1.0 + _perk_sum(_parse_perks(p.get('Перки')), 'playmaker')))
-                 for _, p in mid_cands]
-            )
+            pass_weights = []
+            for p_pos, pl in att_players:
+                if p_pos in ('ЦПЗ', 'ОПЗ', 'АПЗ'):
+                    r_mult = 1.6
+                elif p_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ'):
+                    r_mult = 1.1
+                elif p_pos == 'ЦЗ':
+                    r_mult = 0.65
+                else:
+                    r_mult = 0.45
+                w = eff_stat(pl, 'Пас', side) * r_mult * (1.0 + _perk_sum(_parse_perks(pl.get('Перки')), 'playmaker'))
+                pass_weights.append(_involvement_weight(pl, w))
+            passer_pos, passer = _weighted_choice(att_players, pass_weights)
+
+
 
         # Умный выбор направления атаки в зависимости от наличия и силы фланговых игроков
         left_players = pick_by_positions(l_att, ('ЛПЗ', 'ЛЗ'))
@@ -757,13 +915,6 @@ def simulate_match(lineup_home, coach_home,
 
         inter_pos, interceptor = _weighted_choice(press_cands, press_weights)
 
-
-        opp_mid_cands = pick_by_positions(l_def, ('ОПЗ', 'ЦПЗ', 'ЛПЗ', 'ППЗ', 'ЦЗ'))
-        _, interceptor = _weighted_choice(
-            opp_mid_cands,
-            [eff_stat(p, 'Отбор', opp) for _, p in opp_mid_cands]
-        )
-
         pass_val = eff_stat(passer, 'Пас', side, interceptor) * 0.7 + eff_stat(passer, 'Тактика', side, interceptor) * 0.3
         inter_val = eff_stat(interceptor, 'Отбор', opp, passer) * 0.6 + eff_stat(interceptor, 'Тактика', opp, passer) * 0.4
 
@@ -802,11 +953,17 @@ def simulate_match(lineup_home, coach_home,
         player_stats[passer['Имя_чистое']]['rating'] += 0.04
 
         # --- ШАГ 2: ДУЭЛЬ В ЗОНЕ (ФЛАНГ ИЛИ ВХОД В ШТРАФНУЮ) ---
-        def_cands = pick_by_positions(l_def, opp_def_positions)
-        _, defender = _weighted_choice(
-            def_cands,
-            [eff_stat(p, 'Отбор', opp) for _, p in def_cands]
-        )
+        duel_weights = []
+        for d_pos, pl in def_players:
+            if d_pos in opp_def_positions:
+                zone_mult = 1.8  # Профильный защитник этой зоны
+            elif d_pos in ('ОПЗ', 'ЦПЗ', 'ЦЗ', 'ЛЗ', 'ПЗ'):
+                zone_mult = 0.65  # Подстраховка из соседней зоны
+            else:
+                zone_mult = 0.25  # Редкий отбор от форвардов/АПЗ в контрпрессинге
+            duel_weights.append(eff_stat(pl, 'Отбор', opp) * zone_mult)
+        _, defender = _weighted_choice(def_players, duel_weights)
+
 
         recv_perks = _parse_perks(receiver.get('Перки'))
         def_perks = _parse_perks(defender.get('Перки'))
@@ -1070,30 +1227,12 @@ def simulate_match(lineup_home, coach_home,
             shot_stat = eff_stat(shooter, 'Удар', side, defender)
             shot_stat *= (1.0 + _perk_sum(sh_perks, 'shot'))
             if wing_play_type == 'cutback':
-                # Прострел в касание сложнее отразить вратарю и защитнику
                 shot_stat *= 1.08
             if is_long_shot:
                 shot_stat *= (0.85 + _perk_sum(sh_perks, 'range') * 0.4)
             def_pressure = eff_stat(defender, 'Отбор', opp, shooter)
 
 
-        # --- ШАГ 3: УДАР ПО ВОРОТАМ ---
-        gk = pick_gk(l_def)
-        sh_perks = _parse_perks(shooter.get('Перки'))
-        gk_perks = _parse_perks(gk.get('Перки')) if gk is not None else []
-
-        # Если навес с фланга — бьём головой через стат "Верх" против "Верх" защитника
-        if not is_long_shot and (zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ')):
-            shot_stat = eff_stat(shooter, 'Верх', side, defender) * 0.75 + eff_stat(shooter, 'Удар', side, defender) * 0.25
-            def_pressure = eff_stat(defender, 'Верх', opp, shooter)
-            is_header_goal = True
-        else:
-            shot_stat = eff_stat(shooter, 'Удар', side, defender)
-            shot_stat *= (1.0 + _perk_sum(sh_perks, 'shot'))
-            if is_long_shot:
-                shot_stat *= (0.85 + _perk_sum(sh_perks, 'range') * 0.4)
-            def_pressure = eff_stat(defender, 'Отбор', opp, shooter)
-            is_header_goal = False
 
         gk_stat = eff_stat(gk, 'ОР_эфф', opp, shooter) if gk is not None else 50.0
 
@@ -1273,14 +1412,21 @@ def simulate_match(lineup_home, coach_home,
                     aura_factor = float(np.clip(1.0 - max(0.0, aura - 50.0) / 500.0, 0.85, 1.05))
                     fatigue[name] = min(100.0, fatigue.get(name, 0.0) + base_fat * aura_factor)
 
+        # Фиксируем минимальную минуту для эпизодов блока, чтобы события не шли раньше замен
+        ep_min_bound = m_start
+
         if m_end >= 55:
             n_attempts = 2 if m_end < 75 else 3
+            sub_lower = max(55, m_start)
+            sub_upper = min(m_end, sub_lower + 5)
             for _ in range(n_attempts):
-                sub_minute = randint(max(55, m_start), m_end)
+                sub_minute = randint(sub_lower, sub_upper)
                 try_tactical_substitution(lineup_home, 'home', sub_minute, bench_home)
                 try_tactical_substitution(lineup_away, 'away', sub_minute, bench_away)
+                ep_min_bound = max(ep_min_bound, sub_minute)
 
-        inj_minute = randint(m_start, m_end)
+
+        inj_minute = randint(ep_min_bound, m_end)
         try_injury(lineup_home, 'home', inj_minute, bench_home)
         try_injury(lineup_away, 'away', inj_minute, bench_away)
 
@@ -1306,7 +1452,13 @@ def simulate_match(lineup_home, coach_home,
             ctrl_a *= 0.88
         elif tactic_style['away'] == 'possession':
             ctrl_a *= 1.10
-
+        # Штраф к контролю мяча (-12% за каждого удаленного/недостающего игрока)
+        n_field_h = len(get_all_on_pitch(lineup_home, include_gk=False))
+        n_field_a = len(get_all_on_pitch(lineup_away, include_gk=False))
+        if n_field_h < 10:
+            ctrl_h *= max(0.40, 1.0 - 0.12 * (10 - n_field_h))
+        if n_field_a < 10:
+            ctrl_a *= max(0.40, 1.0 - 0.12 * (10 - n_field_a))
 
         p_home_poss = float(np.clip(0.50 + 0.25 * (_sigmoid((ctrl_h - ctrl_a) / 40.0) - 0.5) * 2.0, 0.25, 0.75))
 
@@ -1330,11 +1482,13 @@ def simulate_match(lineup_home, coach_home,
         ep_sides = ['home'] * n_ep_home + ['away'] * n_ep_away
         shuffle(ep_sides)
 
-        ep_minutes = sorted(randint(m_start, m_end) for _ in range(len(ep_sides)))
+        # Эпизоды начинаются строго не раньше ep_min_bound (после всех замен в блоке)
+        ep_minutes = sorted(randint(ep_min_bound, m_end) for _ in range(len(ep_sides)))
 
         for side_ep, ep_min in zip(ep_sides, ep_minutes):
             possession_episodes[side_ep] += 1
             simulate_possession_episode(side_ep, ep_min)
+
 
     # ---- Точный расчёт сыгранных минут ----
     for st in player_stats.values():
