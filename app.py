@@ -91,15 +91,15 @@ df = st.session_state.df
 POS_COORDS_REL = {
     'В':   (0.06, 0.50),
     'ЦЗ':  (0.28, 0.50),
-    'ЛЗ':  (0.28, 0.15),
-    'ПЗ':  (0.28, 0.85),
-    'ОПЗ': (0.48, 0.50),
-    'ЦПЗ': (0.62, 0.50),
-    'ЛПЗ': (0.72, 0.15),
-    'ППЗ': (0.72, 0.85),
-    'АПЗ': (0.72, 0.50),
+    'ЛЗ':  (0.35, 0.10),
+    'ПЗ':  (0.35, 0.9),
+    'ОПЗ': (0.5, 0.50),
+    'ЦПЗ': (0.6, 0.50),
+    'ЛПЗ': (0.7, 0.1),
+    'ППЗ': (0.7, 0.9),
+    'АПЗ': (0.75, 0.50),
     'ОФ':  (0.85, 0.50),
-    'ЦН':  (0.97, 0.50),
+    'ЦН':  (0.95, 0.50),
 }
 
 def rel_to_abs(x_rel, y, half):
@@ -434,11 +434,15 @@ if res_home and res_away:
         if exp:
             eff_home = exp.get('eff_or_home', exp['or_home'] * exp['home_strength_mult'] * exp['motivation_home'])
             eff_away = exp.get('eff_or_away', exp['or_away'] * exp['away_strength_mult'])
+            st_h_txt = exp.get('style_home', '')
+            st_a_txt = exp.get('style_away', '')
             st.caption(
                 f"Базовый ОР: {exp['or_home']:.1f} vs {exp['or_away']:.1f}  |  "
                 f"Итоговый ОР в матче: {eff_home:.1f} vs {eff_away:.1f} (Δ = {eff_home - eff_away:+.1f})  |  "
-                f"Накопленный xG: {exp['xg_home']:.2f} vs {exp['xg_away']:.2f}"
+                f"Накопленный xG: {exp['xg_home']:.2f} vs {exp['xg_away']:.2f}\n\n"
+                f"Тактика: **{st_h_txt}** vs **{st_a_txt}**"
             )
+
 
 
         # ---- ВЫВОД МОДИФИКАТОРОВ МАТЧА ----

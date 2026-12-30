@@ -159,7 +159,7 @@ def _roll_match_modifiers(lineup_home, lineup_away):
             {'code': 'gk_god', 'title': '🧤 Кураж вратаря (+40%)', 'type': 'success',
              'desc': 'Голкипер поймал кураж: +40% к рейтингу и спасениям.'},
             {'code': 'bus', 'title': '🚌 Глухой автобус в штрафной', 'type': 'info',
-             'desc': 'Команда зацементировала штрафную: +45% к защите и вратарю, но -35% к атаке.'},
+             'desc': 'Команда зацементировала штрафную: +30% к защите и вратарю, но -30% к атаке'},
             {'code': 'leaky_def', 'title': '🧀 Дырявая оборона (-25% защиты)', 'type': 'error',
              'desc': 'Защитники постоянно теряют позицию: -25% к отбору и тактике обороны.'},
         ]
@@ -244,6 +244,61 @@ def simulate_match(lineup_home, coach_home,
         'home': get_team_base_mult('home'),
         'away': get_team_base_mult('away'),
     }
+    def _detect_tactic_style(lineup):
+        # Веса каждой позиции: (Защита, Центр/Связка, Атака)
+        pos_weights = {
+            'ЦЗ':  (1.0, 0.0, 0.0),
+            'ЛЗ':  (0.8, 0.2, 0.1),
+            'ПЗ':  (0.8, 0.2, 0.1),
+            'ОПЗ': (0.5, 0.7, 0.1),
+            'ЦПЗ': (0.2, 1.0, 0.2),
+            'ЛПЗ': (0.1, 0.7, 0.35),
+            'ППЗ': (0.1, 0.7, 0.35),
+            'АПЗ': (0.0, 0.6, 0.7),
+            'ОФ':  (0.0, 0.3, 0.8),
+            'ЦН':  (0.0, 0.0, 1.0),
+        }
+
+        w_def = w_mid = w_att = 0.0
+        for pos, plist in lineup.items():
+            cnt = len(plist)
+            if cnt > 0 and pos in pos_weights:
+                wd, wm, wa = pos_weights[pos]
+                w_def += wd * cnt
+                w_mid += wm * cnt
+                w_att += wa * cnt
+
+        w_def = round(w_def, 2)
+        w_mid = round(w_mid, 2)
+        w_att = round(w_att, 2)
+
+        # 1. Оборона и контратаки:
+        # либо плотный "автобус" в 5 защитников (w_def >= 5.2), либо защита при пустой связке (w_mid <= 2.9)
+        is_bus = (w_def >= 5.2 and (w_def - w_att) >= 1.6)
+        is_counter_gap = (w_def >= 4.8 and w_mid <= 2.9 and (w_def - w_att) >= 1.2)
+        if is_bus or is_counter_gap:
+            return 'defensive', '🛡 Оборона и контратаки'
+
+        # 2. Тотальная атака: высокий вес атаки при слабой страховке сзади
+        if w_att >= 4.0 and (w_att - w_def) >= 0.5:
+            return 'attacking', '⚔️ Тотальная атака'
+
+        # 3. Контроль центра: только насыщенная средняя линия из 5+ полузащитников
+        n_mid_players = sum(len(lineup.get(p, [])) for p in ('ОПЗ', 'ЦПЗ', 'ЛПЗ', 'ППЗ', 'АПЗ'))
+        if w_mid >= 4.5 and n_mid_players >= 5:
+            return 'possession', '🎯 Контроль центра'
+
+
+        # 4. Сбалансированный стиль
+        return 'balanced', '⚖️ Сбалансированный стиль'
+
+
+
+
+    style_h, style_label_h = _detect_tactic_style(lineup_home)
+    style_a, style_label_a = _detect_tactic_style(lineup_away)
+    tactic_style = {'home': style_h, 'away': style_a}
+    counter_attack_side = {'active': None}
 
     fatigue = {}
     yellow_cards = {}
@@ -302,15 +357,36 @@ def simulate_match(lineup_home, coach_home,
         # Командные тактические модификаторы
         tc = tmod_code[side]
         if tc == 'bus':
-            if stat in ('Отбор', 'Верх', 'Тактика', 'ОР_эфф'):
-                mult *= 1.45
+            if stat in ('Отбор', 'Верх', 'Тактика'):
+                mult *= 1.30
             elif stat in ('Удар', 'Скорость', 'Пас'):
-                mult *= 0.65
+                mult *= 0.70
+            elif stat == 'ОР_эфф' and player.get('позиция') == 'В':
+                mult *= 1.30
         elif tc == 'leaky_def':
             if stat in ('Отбор', 'Тактика') and player.get('позиция') in ('З', 'П'):
                 mult *= 0.75
         elif tc == 'gk_god' and player.get('позиция') == 'В':
             mult *= 1.40
+        # Тактическое влияние выбранной схемы (у каждого спецстиля есть и бафф, и дебафф)
+        ts = tactic_style[side]
+        if ts == 'defensive':
+            if stat in ('Отбор', 'Верх'):
+                mult *= 1.10
+            elif stat == 'Пас':
+                mult *= 0.92
+            elif stat == 'Скорость' and counter_attack_side['active'] == side:
+                mult *= 1.16  # Ускорение в быстрой контратаке
+        elif ts == 'attacking':
+            if stat in ('Удар', 'Скорость'):
+                mult *= 1.10
+            elif stat in ('Отбор', 'Тактика') and player.get('позиция') in ('З', 'П'):
+                mult *= 0.90
+        elif ts == 'possession':
+            if stat == 'Пас':
+                mult *= 1.10
+            elif stat in ('Скорость', 'Удар'):
+                mult *= 0.92  # Медленный розыгрыш, меньше резкости в завершении
 
         return base * mult
 
@@ -587,6 +663,7 @@ def simulate_match(lineup_home, coach_home,
     # ===================================================
     def simulate_possession_episode(side, minute):
         opp = 'away' if side == 'home' else 'home'
+        is_counter = (counter_attack_side['active'] == side)
         l_att = lineup_home if side == 'home' else lineup_away
         l_def = lineup_away if side == 'home' else lineup_home
 
@@ -618,7 +695,19 @@ def simulate_match(lineup_home, coach_home,
                  for _, p in mid_cands]
             )
 
-        zone = choice(['left', 'right', 'center'])
+        # Умный выбор направления атаки в зависимости от наличия и силы фланговых игроков
+        left_players = pick_by_positions(l_att, ('ЛПЗ', 'ЛЗ'))
+        right_players = pick_by_positions(l_att, ('ППЗ', 'ПЗ'))
+        center_players = pick_by_positions(l_att, ('АПЗ', 'ЦПЗ', 'ОФ', 'ЦН'))
+
+        # Если на фланге никого нет, оставляем небольшой базовый вес (0.25) для смещений форвардов
+        w_left = 0.25 + sum(eff_stat(p, 'Скорость', side) * 0.012 for _, p in left_players)
+        w_right = 0.25 + sum(eff_stat(p, 'Скорость', side) * 0.012 for _, p in right_players)
+        w_center = 0.60 + sum((eff_stat(p, 'Пас', side) + eff_stat(p, 'Тактика', side)) * 0.005 for _, p in center_players)
+
+        zone = _weighted_choice(['left', 'right', 'center'], [w_left, w_right, w_center])
+        wing_play_type = None  # 'cross' (навес), 'cutback' (прострел), 'pass' (передача/смещение)
+
         if zone == 'left':
             target_positions = ('ЛПЗ', 'ЛЗ', 'ОФ', 'ЦН')
             opp_def_positions = ('ПЗ', 'ППЗ', 'ЦЗ')
@@ -626,7 +715,8 @@ def simulate_match(lineup_home, coach_home,
             target_positions = ('ППЗ', 'ПЗ', 'ОФ', 'ЦН')
             opp_def_positions = ('ЛЗ', 'ЛПЗ', 'ЦЗ')
         else:
-            target_positions = ('АПЗ', 'ЦН', 'ОФ', 'ЦПЗ')
+            # ОПЗ теперь тоже подключается вторым темпом при центральной атаке
+            target_positions = ('АПЗ', 'ЦН', 'ОФ', 'ЦПЗ', 'ОПЗ')
             opp_def_positions = ('ОПЗ', 'ЦЗ', 'ЦПЗ')
 
         recv_cands = [x for x in pick_by_positions(l_att, target_positions) if x[1]['Имя_чистое'] != passer['Имя_чистое']]
@@ -636,6 +726,37 @@ def simulate_match(lineup_home, coach_home,
             recv_cands,
             [_involvement_weight(p, eff_stat(p, 'Тактика', side) + eff_stat(p, 'Скорость', side)) for _, p in recv_cands]
         )
+        # Любой игрок на поле (включая вратаря!) с перком 1 или 21 может зарядить дальним ударом
+        all_with_gk = get_all_on_pitch(l_att, include_gk=True)
+        long_range_cands = [
+            (p_pos, pl) for p_pos, pl in all_with_gk
+            if _perk_sum(_parse_perks(pl.get('Перки')), 'range') > 0 and pl['Имя_чистое'] != passer['Имя_чистое']
+        ]
+        if long_range_cands and random() < 0.14:
+            lr_weights = [
+                _involvement_weight(pl, eff_stat(pl, 'Удар', side) * (0.35 if p_pos == 'В' else 1.0))
+                for p_pos, pl in long_range_cands
+            ]
+            recv_pos, receiver = _weighted_choice(long_range_cands, lr_weights)
+
+        # Прессинг и перехват: участвуют все полевые игроки, но у полузащиты и защиты базовый вес выше,
+        # а форварды (ЦН, ОФ, АПЗ) активно подключаются при тотальной атаке или финальном штурме!
+        is_high_press = (tactic_style[opp] == 'attacking') or (minute >= 80 and score[opp] < score[side])
+        press_cands = get_all_on_pitch(l_def, include_gk=False)
+        press_weights = []
+        for p_pos, pl in press_cands:
+            if p_pos in ('ОПЗ', 'ЦПЗ', 'ЛПЗ', 'ППЗ'):
+                role_mult = 1.4
+            elif p_pos in ('ЦЗ', 'ЛЗ', 'ПЗ'):
+                role_mult = 1.1
+            else:
+                # Атакующая группа (ЦН, ОФ, АПЗ): прессингует впереди
+                role_mult = 1.15 if is_high_press else 0.45
+            w = (eff_stat(pl, 'Отбор', opp) * 0.7 + eff_stat(pl, 'Тактика', opp) * 0.3) * role_mult
+            press_weights.append(w)
+
+        inter_pos, interceptor = _weighted_choice(press_cands, press_weights)
+
 
         opp_mid_cands = pick_by_positions(l_def, ('ОПЗ', 'ЦПЗ', 'ЛПЗ', 'ППЗ', 'ЦЗ'))
         _, interceptor = _weighted_choice(
@@ -667,7 +788,15 @@ def simulate_match(lineup_home, coach_home,
                     'minute': minute, 'type': 'interception', 'team': opp,
                     'detail': f"{interceptor['Имя_чистое']} перехватил пас ({passer['Имя_чистое']})"
                 })
+
+            # Если перехват совершила команда с оборонительной схемой — она сразу убегает в контратаку!
+            if tactic_style[opp] == 'defensive' and random() < 0.40:
+                counter_attack_side['active'] = opp
+                simulate_possession_episode(opp, minute)
+                counter_attack_side['active'] = None
             return
+
+
 
         player_stats[passer['Имя_чистое']]['passes_ok'] += 1
         player_stats[passer['Имя_чистое']]['rating'] += 0.04
@@ -685,7 +814,7 @@ def simulate_match(lineup_home, coach_home,
         range_bonus = _perk_sum(recv_perks, 'range')
         long_shot_trigger = 0.20 + range_bonus + (0.12 if env_code == 'rain' else 0.0)
         is_long_shot = False
-        if (range_bonus > 0 or env_code == 'rain') and random() < long_shot_trigger:
+        if recv_pos == 'В' or ((range_bonus > 0 or env_code == 'rain') and random() < long_shot_trigger):
             is_long_shot = True
             shooter = receiver
             assister = passer if passer['Имя_чистое'] != shooter['Имя_чистое'] else None
@@ -845,21 +974,73 @@ def simulate_match(lineup_home, coach_home,
                         })
                     return
 
-            # Навес с фланга (игра головой и перк 6) vs низовой розыгрыш через центр
-            is_header_attack = (zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ'))
-            if is_header_attack:
-                box_cands = pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ', 'ЦПЗ'))
-                box_weights = []
-                for _, p in box_cands:
-                    p_perks = _parse_perks(p.get('Перки'))
-                    w = eff_stat(p, 'Верх', side) * 1.2 + eff_stat(p, 'Тактика', side) * 0.8
-                    w *= (1.0 + _perk_sum(p_perks, 'header') * 1.5 + _perk_sum(p_perks, 'poacher') * 0.5)
-                    w = _involvement_weight(p, w)
-                    if p['Имя_чистое'] == receiver['Имя_чистое']:
-                        w *= 0.3
-                    box_weights.append(w)
-                _, shooter = _weighted_choice(box_cands, box_weights)
-                assister = receiver if shooter['Имя_чистое'] != receiver['Имя_чистое'] else passer
+            # Атака с фланга: навес верхом, резкий прострел низом или пас под удар
+            is_wing_attack = (zone in ('left', 'right') or recv_pos in ('ЛПЗ', 'ППЗ', 'ЛЗ', 'ПЗ'))
+            if is_wing_attack:
+                is_final_storm = (minute >= 80 and score[side] < score[opp])
+                if is_final_storm or random() < 0.05:
+                    box_cands = pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ', 'ЦПЗ', 'ЦЗ'))
+                else:
+                    box_cands = pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ', 'ЦПЗ'))
+
+                # Проверяем, есть ли в штрафной сильный таранный игрок (★6 или высокий Верх)
+                has_target_man = any(
+                    _perk_sum(_parse_perks(p.get('Перки')), 'header') > 0 or float(p.get('Верх', 50)) >= 75
+                    for _, p in box_cands
+                )
+                w_cross = 0.55 if (has_target_man or is_final_storm) else 0.40
+                w_cutback = 0.35
+                w_wing_pass = 0.25
+                wing_play_type = _weighted_choice(['cross', 'cutback', 'pass'], [w_cross, w_cutback, w_wing_pass])
+
+                if wing_play_type == 'cross':
+                    # 1. НАВЕС ВЕРХОМ (решает Верх и ★6)
+                    box_weights = []
+                    for b_pos, p in box_cands:
+                        p_perks = _parse_perks(p.get('Перки'))
+                        w = eff_stat(p, 'Верх', side) * 1.2 + eff_stat(p, 'Тактика', side) * 0.8
+                        w *= (1.0 + _perk_sum(p_perks, 'header') * 1.5 + _perk_sum(p_perks, 'poacher') * 0.5)
+                        if b_pos == 'ЦЗ':
+                            w *= (1.25 if is_final_storm else 0.6)
+                        w = _involvement_weight(p, w)
+                        if p['Имя_чистое'] == receiver['Имя_чистое']:
+                            w *= 0.3
+                        box_weights.append(w)
+                    _, shooter = _weighted_choice(box_cands, box_weights)
+                    assister = receiver if shooter['Имя_чистое'] != receiver['Имя_чистое'] else passer
+
+                elif wing_play_type == 'cutback':
+                    # 2. ПРОСТРЕЛ НИЗОМ НА ОПЕРЕЖЕНИЕ (решает Скорость, Тактика и ★7)
+                    cut_cands = pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ'))
+                    box_weights = []
+                    for _, p in cut_cands:
+                        p_perks = _parse_perks(p.get('Перки'))
+                        w = eff_stat(p, 'Скорость', side) * 0.9 + eff_stat(p, 'Тактика', side) * 1.1
+                        w *= (1.0 + _perk_sum(p_perks, 'poacher') * 1.3)
+                        w = _involvement_weight(p, w)
+                        if p['Имя_чистое'] == receiver['Имя_чистое']:
+                            w *= 0.25
+                        box_weights.append(w)
+                    _, shooter = _weighted_choice(cut_cands, box_weights)
+                    assister = receiver if shooter['Имя_чистое'] != receiver['Имя_чистое'] else passer
+
+                else:
+                    # 3. ПЕРЕДАЧА ВТОРЫМ ТЕМПОМ ПОД УДАР ИЛИ СМЕЩЕНИЕ ВИНГЕРА В ЦЕНТР
+                    if random() < 0.70:
+                        edge_cands = [x for x in pick_by_positions(l_att, ('АПЗ', 'ЦПЗ', 'ОФ', 'ОПЗ')) if x[1]['Имя_чистое'] != receiver['Имя_чистое']]
+                        if edge_cands:
+                            _, shooter = _weighted_choice(
+                                edge_cands,
+                                [_involvement_weight(p, eff_stat(p, 'Удар', side) + eff_stat(p, 'Пас', side) * 0.5) for _, p in edge_cands]
+                            )
+                            assister = receiver
+                        else:
+                            shooter = receiver
+                            assister = passer
+                    else:
+                        # Вингер сам сместился с фланга под удар
+                        shooter = receiver
+                        assister = passer
             else:
                 if random() < 0.40:
                     box_cands = [x for x in pick_by_positions(l_att, ('ЦН', 'ОФ', 'АПЗ')) if x[1]['Имя_чистое'] != receiver['Имя_чистое']]
@@ -876,6 +1057,25 @@ def simulate_match(lineup_home, coach_home,
                 else:
                     shooter = receiver
                     assister = passer
+
+        # --- ШАГ 3: УДАР ПО ВОРОТАМ ---
+        gk = pick_gk(l_def)
+        sh_perks = _parse_perks(shooter.get('Перки'))
+        gk_perks = _parse_perks(gk.get('Перки')) if gk is not None else []
+
+        if not is_long_shot and wing_play_type == 'cross':
+            shot_stat = eff_stat(shooter, 'Верх', side, defender) * 0.75 + eff_stat(shooter, 'Удар', side, defender) * 0.25
+            def_pressure = eff_stat(defender, 'Верх', opp, shooter)
+        else:
+            shot_stat = eff_stat(shooter, 'Удар', side, defender)
+            shot_stat *= (1.0 + _perk_sum(sh_perks, 'shot'))
+            if wing_play_type == 'cutback':
+                # Прострел в касание сложнее отразить вратарю и защитнику
+                shot_stat *= 1.08
+            if is_long_shot:
+                shot_stat *= (0.85 + _perk_sum(sh_perks, 'range') * 0.4)
+            def_pressure = eff_stat(defender, 'Отбор', opp, shooter)
+
 
         # --- ШАГ 3: УДАР ПО ВОРОТАМ ---
         gk = pick_gk(l_def)
@@ -923,6 +1123,16 @@ def simulate_match(lineup_home, coach_home,
                     stats[side]['shots'] += 1
                     stats[side]['on_target'] += 1
                     stats[side]['goals_from_corner'] += 1
+
+                    # Выбираем подающего угловой с лучшим пасом
+                    corner_takers = [p for _, p in att_players if p['Имя_чистое'] != air_att['Имя_чистое']]
+                    corner_assister_name = None
+                    if corner_takers:
+                        c_taker = max(corner_takers, key=lambda p: eff_stat(p, 'Пас', side))
+                        corner_assister_name = c_taker['Имя_чистое']
+                        player_stats[corner_assister_name]['assists'] += 1
+                        player_stats[corner_assister_name]['rating'] += 0.85
+
                     player_stats[air_att['Имя_чистое']]['goals'] += 1
                     player_stats[air_att['Имя_чистое']]['shots'] += 1
                     player_stats[air_att['Имя_чистое']]['on_target'] += 1
@@ -930,9 +1140,10 @@ def simulate_match(lineup_home, coach_home,
                     apply_conceded_goal_rating(l_def, gk)
                     events.append({
                         'minute': minute, 'type': 'goal', 'team': side,
-                        'scorer': air_att['Имя_чистое'], 'assister': None,
+                        'scorer': air_att['Имя_чистое'], 'assister': corner_assister_name,
                         'detail': 'головой после углового'
                     })
+
             else:
                 player_stats[shooter['Имя_чистое']]['rating'] -= 0.06
                 events.append({
@@ -957,7 +1168,8 @@ def simulate_match(lineup_home, coach_home,
             p_goal *= 0.68
         if is_long_shot:
             p_goal *= (0.85 if env_code == 'wind' else 0.65)
-
+        if is_counter:
+            p_goal *= 1.15
         goal_lead = score[side] - score[opp]
         has_crush_buff = (tmod_code[side] == 'legendary' or tmod_code[opp] in ('anti_mot', 'leaky_def'))
         if goal_lead >= 3 and not has_crush_buff:
@@ -969,10 +1181,13 @@ def simulate_match(lineup_home, coach_home,
         if random() < p_goal:
             score[side] += 1
             assister_name = None
-            if assister is not None and assister['Имя_чистое'] != shooter['Имя_чистое'] and random() < CONFIG['assist_chance']:
-                assister_name = assister['Имя_чистое']
-                player_stats[assister_name]['assists'] += 1
-                player_stats[assister_name]['rating'] += 0.85
+            is_direct_wing_assist = (wing_play_type in ('cross', 'cutback') or (wing_play_type == 'pass' and assister is not None and assister['Имя_чистое'] == receiver['Имя_чистое']))
+            if assister is not None and assister['Имя_чистое'] != shooter['Имя_чистое']:
+                if is_direct_wing_assist or random() < CONFIG['assist_chance']:
+                    assister_name = assister['Имя_чистое']
+                    player_stats[assister_name]['assists'] += 1
+                    player_stats[assister_name]['rating'] += 0.85
+
 
             if passer['Имя_чистое'] not in (shooter['Имя_чистое'], assister_name):
                 player_stats[passer['Имя_чистое']]['rating'] += 0.25
@@ -983,10 +1198,19 @@ def simulate_match(lineup_home, coach_home,
 
             if is_long_shot:
                 detail_txt = 'дальним ударом'
-            elif is_header_goal:
+            elif wing_play_type == 'cross':
                 detail_txt = 'головой после навеса'
+            elif wing_play_type == 'cutback':
+                detail_txt = 'после прострела с фланга'
+            elif wing_play_type == 'pass':
+                if shooter['Имя_чистое'] == receiver['Имя_чистое']:
+                    detail_txt = 'после смещения с фланга'
+                else:
+                    detail_txt = 'после передачи с фланга'
             else:
                 detail_txt = 'гол' if assister_name else 'индивидуальный проход'
+
+
 
             events.append({
                 'minute': minute, 'type': 'goal', 'team': side,
@@ -1073,10 +1297,25 @@ def simulate_match(lineup_home, coach_home,
 
         ctrl_h = mid_control(lineup_home, 'home')
         ctrl_a = mid_control(lineup_away, 'away')
+        if tactic_style['home'] == 'defensive':
+            ctrl_h *= 0.88
+        elif tactic_style['home'] == 'possession':
+            ctrl_h *= 1.10
+
+        if tactic_style['away'] == 'defensive':
+            ctrl_a *= 0.88
+        elif tactic_style['away'] == 'possession':
+            ctrl_a *= 1.10
+
+
         p_home_poss = float(np.clip(0.50 + 0.25 * (_sigmoid((ctrl_h - ctrl_a) / 40.0) - 0.5) * 2.0, 0.25, 0.75))
 
         base_ep = int(round(n_episodes_per_block * 0.75)) if env_code == 'rain' else n_episodes_per_block
         n_ep = max(4, base_ep + randint(-2, 2))
+        if tactic_style['home'] == 'attacking' or tactic_style['away'] == 'attacking':
+            n_ep += 2
+        elif tactic_style['home'] == 'defensive' and tactic_style['away'] == 'defensive':
+            n_ep = max(4, n_ep - 2)
 
         # Финальный штурм в концовке (76-90 мин) при разнице в 1 гол у близких по силе команд
         if m_start >= 76 and abs(score['home'] - score['away']) == 1 and abs(eff_or_home_start - eff_or_away_start) <= 18.0:
@@ -1159,6 +1398,9 @@ def simulate_match(lineup_home, coach_home,
             'motivation_away': team_mult['away'],
             'legendary_match': mods['legendary_team'] is not None,
             'legendary_team': mods['legendary_team'],
+            'style_home': style_label_h,
+            'style_away': style_label_a,
+
         },
     }
 

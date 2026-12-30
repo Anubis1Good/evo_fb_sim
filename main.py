@@ -4,6 +4,8 @@ import sys
 import numpy as np
 import pandas as pd
 from random import choice, random, seed
+from itertools import product
+
 
 try:
     sys.stdout.reconfigure(encoding='utf-8')
@@ -108,21 +110,161 @@ def effective_rating(row, target_pos):
 # =========================================================
 # 4. СХЕМЫ
 # =========================================================
-SCHEMAS_PATH = 'schemas.json'
+_SCHEMAS_CACHE = None
 
-def load_schemas(path=SCHEMAS_PATH):
-    with open(path, 'r', encoding='utf-8') as f:
-        schemas = json.load(f)
+def generate_schemas():
+    global _SCHEMAS_CACHE
+    if _SCHEMAS_CACHE is not None:
+        return _SCHEMAS_CACHE
 
-    filtered = {}
+    schemas = {}
+    ranges = (
+        (2, 3),        # ЦЗ: только 2 или 3 (никаких 1 ЦЗ!)
+        (0, 2),        # КЗ (ЛЗ+ПЗ): 0 или 2
+        range(0, 3),   # ОПЗ: от 0 до 2
+        range(0, 5),   # ЦПЗ: от 0 до 4
+        (0, 2),        # КПЗ (ЛПЗ+ППЗ): 0 или 2
+        range(0, 3),   # АПЗ: от 0 до 2
+        range(0, 3),   # ОФ: от 0 до 2
+        range(1, 4),   # ЦН: от 1 до 3
+    )
+
+    for vec in product(*ranges):
+        if sum(vec) != 10:
+            continue
+
+        cz, kz, opz, cpz, kpz, apz, of, cn = vec
+        n_def = cz + kz
+        n_mid = opz + cpz + kpz + apz
+        n_att = of + cn
+
+        # Базовые рамки линий
+        if not (3 <= n_def <= 5 and 3 <= n_mid <= 6 and 1 <= n_att <= 3):
+            continue
+        # В центре поля всегда должен быть хотя бы 1 опорник или центральный полузащитник
+        if (opz + cpz) == 0:
+            continue
+        # Если нет крайних защитников (3 ЦЗ), обязаны быть крайние полузащитники (2 КПЗ)
+        if kz == 0 and kpz == 0:
+            continue
+        # Не больше 2 игроков на одной центральной оси (чтобы не было 2 ОПЗ + 3 ЦПЗ + 2 АПЗ)
+        if (opz + cpz + apz) > 4:
+            continue
+
+        def_parts = [f"{cz}ЦЗ"] + ([f"{kz}КЗ"] if kz else [])
+        mid_parts = (
+            ([f"{opz}ОП"] if opz else []) +
+            ([f"{cpz}ЦП"] if cpz else []) +
+            ([f"{kpz}КП"] if kpz else []) +
+            ([f"{apz}АП"] if apz else [])
+        )
+        att_parts = (
+            ([f"{of}ОФ"] if of else []) +
+            ([f"{cn}ЦН"] if cn else [])
+        )
+
+        base_code = f"{n_def}-{n_mid}-{n_att}"
+        detail = f"{' '.join(def_parts)} | {' '.join(mid_parts)} | {' '.join(att_parts)}"
+        schemas[f"{base_code} ({detail})"] = list(vec)
+
+    _SCHEMAS_CACHE = schemas
+    return schemas
+
+
+
+def load_schemas(path=None):
+    return generate_schemas()
+
+
+def pick_best_schema(players: pd.DataFrame, schemas: dict):
+    """Быстрый перебор всех схем за счёт однократного расчёта матрицы рейтингов команды."""
+    field_df = players[~players['позиция'].isin(['В', 'Т'])].copy()
+    if len(field_df) == 0:
+        first_name = next(iter(schemas))
+        return first_name, 0.0
+
+    N = len(field_df)
+    if 'ОР_эфф' in field_df.columns:
+        eff_or = field_df['ОР_эфф'].astype(float).values
+    else:
+        eff_or = field_df[STATS].astype(float).values.mean(axis=1) * (1.0 + field_df['Готовность'].astype(float).values / 100.0)
+
+    is_phantom = np.array([str(x).startswith('Н.И.') for x in field_df['Имя_чистое']], dtype=bool)
+    phantom_mult = np.where(is_phantom, 0.7, 1.0)
+
+    # Учитываем штраф перка 16 и бонусы элитных перков так же, как в pick_lineup
+    perk_bonus = np.zeros(N)
+    for i in range(N):
+        for pk in _parse_perks(field_df.iloc[i].get('Перки')):
+            if pk == 16:
+                perk_bonus[i] -= 7.5
+            elif pk in (10, 13, 14):
+                perk_bonus[i] += 6.0
+            elif pk in (1, 6, 7, 8, 20, 21, 24, 29, 30):
+                perk_bonus[i] += 3.5
+            elif pk > 0:
+                perk_bonus[i] += 2.0
+
+    # Предвычисляем рейтинг каждого полевого игрока на каждую из 10 полевых ролей ОДИН РАЗ
+    field_roles = ['ЦЗ', 'ЛЗ', 'ПЗ', 'ОПЗ', 'ЦПЗ', 'ЛПЗ', 'ППЗ', 'АПЗ', 'ОФ', 'ЦН']
+    role_to_idx = {r: idx for idx, r in enumerate(field_roles)}
+    score_matrix = np.zeros((N, len(field_roles)))
+
+    records = field_df.to_dict('records')
+    for r_idx, role in enumerate(field_roles):
+        pens = np.array([position_penalty(rec, role) for rec in records])
+        score_matrix[:, r_idx] = np.maximum(0.0, eff_or * (1.0 - pens) + perk_bonus) * phantom_mult
+
+
+    best_name = None
+    best_total = -1e9
+
     for name, vec in schemas.items():
-        cz, fz, opz, cpz, fp, apz, of, cn = vec
-        if (of + cn) >= 1 and (cz + fz) <= 5 and sum(vec) == 10:
-            filtered[name] = vec
-        else:
-            print(f'[warn] Схема {name} отфильтрована: '
-                  f'нападающих={of + cn}, защитников={cz + fz}, сумма={sum(vec)}')
-    return filtered
+        positions = schema_to_positions(vec)
+        col_indices = [role_to_idx[p] for p in positions if p in role_to_idx]
+        if not col_indices:
+            continue
+
+        sub_mat = score_matrix[:, col_indices]
+        n_slots = sub_mat.shape[1]
+
+        # Быстрое назначение игроков на слоты на чистом numpy
+        used_rows = set()
+        chosen = {}
+        # Сортируем слоты от самых дефицитных к массовым
+        slot_order = np.argsort((sub_mat > 0).sum(axis=0))
+        for s_idx in slot_order:
+            col_vals = sub_mat[:, s_idx]
+            best_r = -1
+            best_v = -1e9
+            for r_idx in range(N):
+                if r_idx not in used_rows and col_vals[r_idx] > best_v:
+                    best_v = col_vals[r_idx]
+                    best_r = r_idx
+            if best_r != -1:
+                chosen[s_idx] = best_r
+                used_rows.add(best_r)
+
+        # Короткая 2-opt доводка пар для максимума суммы
+        keys = list(chosen.keys())
+        improved = True
+        while improved:
+            improved = False
+            for a in range(len(keys)):
+                for b in range(a + 1, len(keys)):
+                    s1, s2 = keys[a], keys[b]
+                    r1, r2 = chosen[s1], chosen[s2]
+                    if sub_mat[r1, s1] + sub_mat[r2, s2] < sub_mat[r1, s2] + sub_mat[r2, s1] - 1e-9:
+                        chosen[s1], chosen[s2] = r2, r1
+                        improved = True
+
+        total = float(sum(sub_mat[r_idx, s_idx] for s_idx, r_idx in chosen.items()))
+
+        if total > best_total:
+            best_total = total
+            best_name = name
+
+
 
 def schema_to_positions(vec):
     """Ровно 10 полевых позиций (без вратаря)."""
@@ -238,13 +380,13 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
 
     positions = schema_to_positions(schema_vec)
     N = len(players)
+    records = players.to_dict('records')  # <-- Конвертируем таблицу в быстрый список словарей один раз
 
     lineup = {}
     used = set()
 
     pos_arr = players['позиция'].values
 
-    # Берём готовый ОР_эфф (в нём уже учтены буст тренера и готовность)
     if 'ОР_эфф' in players.columns:
         eff_or_arr = players['ОР_эфф'].astype(float).values
     else:
@@ -252,18 +394,10 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
         ready_arr = players['Готовность'].astype(float).values / 100.0
         eff_or_arr = base_means * (1.0 + ready_arr)
 
-    # 1. Выбираем лучшего вратаря по текущему ОР_эфф
-    gk_indices = np.where(pos_arr == 'В')[0]
-    if len(gk_indices) > 0:
-        best_gk_i = gk_indices[np.argmax(eff_or_arr[gk_indices])]
-        gk_best = players.iloc[best_gk_i]
-        lineup['В'] = [gk_best]
-        used.add(gk_best.name)
-
-    # 2. Штраф -7.5 для перка 16 (Суперзамена) и бонус за полезные перки при выборе старта
+    # 1. Считаем бонусы/штрафы перков через быстрый records[i] вместо players.iloc[i]
     perk_priority_bonus = np.zeros(N)
     for i in range(N):
-        p_list = _parse_perks(players.iloc[i].get('Перки'))
+        p_list = _parse_perks(records[i].get('Перки'))
         for pk in p_list:
             if pk == 16:
                 perk_priority_bonus[i] -= 7.5
@@ -274,7 +408,7 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
             elif pk > 0:
                 perk_priority_bonus[i] += 2.0
 
-    # Вратарь выбирается с учётом его перка (например, ★29 или ★30)
+    # 2. Выбор вратаря
     gk_indices = np.where(pos_arr == 'В')[0]
     if len(gk_indices) > 0:
         gk_scores = eff_or_arr[gk_indices] + perk_priority_bonus[gk_indices]
@@ -283,10 +417,12 @@ def pick_lineup(players: pd.DataFrame, schema_vec, seed_val=None):
         lineup['В'] = [gk_best]
         used.add(gk_best.name)
 
+    # 3. Считаем штрафы позиций через быстрый records[i]
     unique_pos = list(set(positions))
     pen_map = {}
     for upos in unique_pos:
-        pen_map[upos] = np.array([position_penalty(players.iloc[i], upos) for i in range(N)])
+        pen_map[upos] = np.array([position_penalty(records[i], upos) for i in range(N)])
+
 
     R = np.zeros((N, len(positions)))
     for j, pos in enumerate(positions):
